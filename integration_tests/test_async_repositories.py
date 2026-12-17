@@ -860,6 +860,7 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             application_id=replacement.id,
             status="rejected",
             reviewed_by=104,
+            message=None,
         )
         assert rejected is not None
         self.assertEqual(rejected.status, "rejected")
