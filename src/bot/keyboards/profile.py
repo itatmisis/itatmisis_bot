@@ -33,6 +33,7 @@ PROFILE_ACTIONS = tp.Literal["user_form", "editing", "admin_menu", "save"]
 
 ADMIN_PROFILE_ACTIONS = tp.Literal["export", "change_status", "add_admin"]
 PROFILE_EDITABLE_FIELD = tp.Literal[
+    "public_name",
     "fio",
     "email",
     "educational_group",
@@ -42,6 +43,7 @@ PROFILE_EDITABLE_FIELD = tp.Literal[
     "external_links",
     "mentor_status",
     "company",
+    "is_alumni",
 ]
 
 
@@ -108,6 +110,10 @@ class MentorStatusCallback(CallbackData, prefix="mentor_status"):
     ready: bool | None = None
 
 
+class AlumniStatusCallback(CallbackData, prefix="alumni_status"):
+    is_alumni: bool
+
+
 class ProfileAdminMenuCallback(CallbackData, prefix="profile_admin"):
     action: ADMIN_PROFILE_ACTIONS
 
@@ -130,14 +136,6 @@ def profile_menu_keyboard(is_admin: bool = False) -> types.InlineKeyboardMarkup:
             callback_data=MainMenuCallback(next_menu_prefix="menu").pack(),
         ),
     )
-    if is_admin:
-        builder.row(
-            types.InlineKeyboardButton(
-                text=_("🦺 Меню администратора"),
-                callback_data=ProfileMenuCallback(action="admin_menu").pack(),
-            )
-        )
-
     return builder.as_markup()
 
 
@@ -145,6 +143,12 @@ def field_selector_menu() -> types.InlineKeyboardMarkup:
     # FIXME: flexible fields for editing
     builder = InlineKeyboardBuilder()
     callback_data = ProfileMenuCallback(action="editing").pack()
+    builder.row(
+        types.InlineKeyboardButton(
+            text=_("Имя в профиле"),
+            callback_data=ProfileMenuCallback(action="editing", field="public_name").pack(),
+        ),
+    )
     builder.row(
         types.InlineKeyboardButton(
             text=_("ФИО"),
@@ -205,6 +209,14 @@ def field_selector_menu() -> types.InlineKeyboardMarkup:
         types.InlineKeyboardButton(
             text=_("Компания"),
             callback_data=ProfileMenuCallback(action="editing", field="company").pack(),
+        ),
+    )
+    builder.row(
+        types.InlineKeyboardButton(
+            text=_("Статус участника"),
+            callback_data=ProfileMenuCallback(
+                action="editing", field="is_alumni"
+            ).pack(),
         ),
     )
 
@@ -272,6 +284,29 @@ def mentor_status_keyboard() -> types.InlineKeyboardMarkup:
         types.InlineKeyboardButton(
             text=_("❌ Не готов помогать"),
             callback_data=MentorStatusCallback(ready=False).pack(),
+        )
+    )
+    builder.row(
+        types.InlineKeyboardButton(
+            text=_("↩️ Назад"),
+            callback_data=ProfileMenuCallback(action="user_form").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def alumni_status_keyboard() -> types.InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        types.InlineKeyboardButton(
+            text=_("Я выпускник"),
+            callback_data=AlumniStatusCallback(is_alumni=True).pack(),
+        )
+    )
+    builder.row(
+        types.InlineKeyboardButton(
+            text=_("Я учусь в НИТУ МИСИС"),
+            callback_data=AlumniStatusCallback(is_alumni=False).pack(),
         )
     )
     builder.row(

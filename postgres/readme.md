@@ -12,6 +12,7 @@
    - language_code (text) - код языка
    - is_premium (bool) - премиум статус
    - is_admin (bool) - статус администратора
+   - timestamp (timestamp with time zone) - время первого добавления записи
 
 2. `coworking` - статус коворкинг-пространства
    - id (serial) - уникальный идентификатор
@@ -83,9 +84,9 @@
    ```bash
    createdb your_db_name
    ```
-3. Примените скрипт создания таблиц:
+3. Экспортируйте переменные подключения из `.env` и примените миграции:
    ```bash
-   psql -d your_db_name -f postgres/create_tables.sql
+   python scripts/migrate.py
    ```
 
 ## Проверка подключения
@@ -98,12 +99,20 @@ psql -h localhost -U your_user -d your_db_name
 
 ## Миграции
 
-При изменении структуры базы данных:
-1. Измените файл `create_tables.sql`
-2. Примените изменения:
-   ```bash
-   psql -d your_db_name -f postgres/create_tables.sql
-   ```
+Миграции находятся в `postgres/migrations` и выполняются по имени файла. Runner
+создаёт таблицу `schema_migrations`, берёт PostgreSQL advisory lock и применяет
+каждую версию один раз в транзакции.
+
+При изменении схемы добавьте новый файл с уникальным номером, например
+`0003_add_event_table.sql`. Уже применённые файлы не редактируются.
+
+```bash
+python scripts/migrate.py          # применить ожидающие версии
+python scripts/migrate.py --check  # только показать ожидающие версии
+```
+
+`create_tables.sql` сохранён как совместимый снимок текущей схемы для старого
+процесса развёртывания. Источником истории изменений являются миграции.
 
 ## Резервное копирование
 
@@ -117,4 +126,4 @@ pg_dump -h localhost -U your_user -d your_db_name > backup.sql
 
 ```bash
 psql -h localhost -U your_user -d your_db_name < backup.sql
-``` 
+```

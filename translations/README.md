@@ -78,7 +78,7 @@ msgstr "Переведенная строка"
 1. Используйте функцию `_()` для строк, требующих перевода:
    ```python
    from aiogram.utils.i18n import gettext as _
-   
+
    message = _("Hello, world!")
    ```
 
@@ -92,4 +92,4 @@ msgstr "Переведенная строка"
 4. Скомпилируйте переводы:
    ```bash
    pybabel compile -d translations
-   ``` 
+   ```

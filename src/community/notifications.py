@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from html import escape
+from typing import Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel
+
+from repositories.broadcasts import BroadcastRepositoryPostgres
+from services.audit import AdminAuditService
+
+
+class NotificationOccurrence(BaseModel):
+    id: int
+    event_id: int
+    series_id: int | None = None
+    title: str
+    starts_at: datetime
+    place_name: str
+    status: str
+    change_note: str | None = None
+    updated_at: datetime
+
+
+class NotificationRepository(Protocol):
+    async def get_occurrence(self, occurrence_id: int) -> NotificationOccurrence | None:
+        ...
+
+    async def get_occurrence_recipients(
+        self,
+        occurrence_id: int,
+        *,
+        include_hidden: bool = False,
+    ) -> list[int]:
+        ...
+
+    async def get_series_occurrences(
+        self,
+        series_id: int,
+        *,
+        include_hidden: bool = False,
+    ) -> list[int]:
+        ...
+
+    async def get_event_occurrences(
+        self,
+        event_id: int,
+        *,
+        include_hidden: bool = False,
+    ) -> list[int]:
+        ...
+
+    async def get_application_recipients(self, application_id: int) -> list[int]:
+        ...
+
+    async def get_event_title(self, event_id: int) -> str | None:
+        ...
+
+
+class NotificationQueue(Protocol):
+    async def enqueue(
+        self,
+        *,
+        broadcast_id: str,
+        actor_id: int | None,
+        user_ids: list[int],
+        message: str,
+        run_at: datetime,
+        disable_notification: bool = False,
+    ) -> bool:
+        ...
+
+    async def cancel(self, broadcast_id: str) -> bool:
+        ...
+
+
+class PostgresNotificationQueue:
+    def __init__(
+        self,
+        repository: BroadcastRepositoryPostgres,
+        audit: AdminAuditService,
+    ) -> None:
+        self.repository = repository
+        self.audit = audit
+
+    async def enqueue(
+        self,
+        *,
+        broadcast_id: str,
+        actor_id: int | None,
+        user_ids: list[int],
+        message: str,
+        run_at: datetime,
+        disable_notification: bool = False,
+    ) -> bool:
+        created = await self.repository.enqueue_explicit(
+            broadcast_id=broadcast_id,
+            actor_id=actor_id,
+            user_ids=user_ids,
+            message=message,
+            run_at=run_at,
+            disable_notification=disable_notification,
+        )
+        if created:
+            await self.audit.record(
+                actor_id=actor_id,
+                action="notification.queued",
+                entity_type="broadcast",
+                entity_id=broadcast_id,
+                details={"recipient_count": len(set(user_ids))},
+            )
+        return created
+
+    async def cancel(self, broadcast_id: str) -> bool:
+        return await self.repository.cancel(broadcast_id)
+
+
+class CommunityNotificationService:
+    REMINDER_OFFSETS = (timedelta(hours=24), timedelta(hours=1))
+
+    def __init__(
+        self,
+        repository: NotificationRepository,
+        queue: NotificationQueue,
+        mini_app_url: str,
+        timezone_name: str = "Europe/Moscow",
+    ) -> None:
+        self.repository = repository
+        self.queue = queue
+        # Keep the canonical directory URL.  Without the trailing slash nginx
+        # redirects to it, and older redirect configs dropped the query string
+        # containing the event id.
+        self.mini_app_url = f"{mini_app_url.rstrip('/')}/"
+        self.timezone = ZoneInfo(timezone_name)
+
+    @staticmethod
+    def _reminder_id(occurrence_id: int, user_id: int, minutes: int) -> str:
+        return f"community:reminder:{occurrence_id}:{user_id}:{minutes}"
+
+    def _event_url(self, event_id: int, *, delivery_id: str, content: str) -> str:
+        parsed = urlsplit(self.mini_app_url)
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        query.update(
+            {
+                "event": str(event_id),
+                "source": "broadcast",
+                "medium": "telegram",
+                "content": content,
+                "delivery": delivery_id[:128],
+            }
+        )
+        return urlunsplit(
+            (
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                urlencode(query),
+                parsed.fragment,
+            )
+        )
+
+    async def schedule_user_reminders(
+        self,
+        occurrence_id: int,
+        user_id: int,
+        *,
+        actor_id: int | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        occurrence = await self.repository.get_occurrence(occurrence_id)
+        if occurrence is None or occurrence.status == "cancelled":
+            return
+        current_time = now or datetime.now(UTC)
+        local_starts_at = occurrence.starts_at.astimezone(self.timezone)
+        for offset in self.REMINDER_OFFSETS:
+            run_at = occurrence.starts_at - offset
+            if run_at <= current_time:
+                continue
+            minutes = int(offset.total_seconds() // 60)
+            delivery_id = self._reminder_id(occurrence_id, user_id, minutes)
+            message = (
+                f"⏰ <b>{escape(occurrence.title)}</b>\n"
+                f"Начало: {local_starts_at:%d.%m.%Y %H:%M}\n"
+                f"Место: {escape(occurrence.place_name or 'будет уточнено')}\n\n"
+                f'<a href="{escape(self._event_url(occurrence.event_id, delivery_id=delivery_id, content=f"reminder_{minutes}m"), quote=True)}">'
+                "Открыть событие</a>"
+            )
+            await self.queue.enqueue(
+                broadcast_id=delivery_id,
+                actor_id=actor_id,
+                user_ids=[user_id],
+                message=message,
+                run_at=run_at,
+            )
+
+    async def cancel_user_reminders(self, occurrence_id: int, user_id: int) -> None:
+        for offset in self.REMINDER_OFFSETS:
+            minutes = int(offset.total_seconds() // 60)
+            await self.queue.cancel(self._reminder_id(occurrence_id, user_id, minutes))
+
+    async def sync_user_reminders(
+        self,
+        occurrence_id: int,
+        user_id: int,
+        *,
+        actor_id: int | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """Keep reminders while any source still qualifies the participant."""
+        occurrence = await self.repository.get_occurrence(occurrence_id)
+        if (
+            occurrence is not None
+            and occurrence.status != "cancelled"
+            and user_id in await self.repository.get_occurrence_recipients(occurrence_id)
+        ):
+            await self.schedule_user_reminders(
+                occurrence_id, user_id, actor_id=actor_id, now=now
+            )
+        else:
+            await self.cancel_user_reminders(occurrence_id, user_id)
+
+    async def sync_application_reminders(
+        self,
+        application_id: int,
+        event_id: int,
+        *,
+        actor_id: int | None = None,
+    ) -> None:
+        recipients = await self.repository.get_application_recipients(application_id)
+        await self.sync_event_reminders(event_id, recipients, actor_id=actor_id)
+
+    async def sync_event_reminders(
+        self,
+        event_id: int,
+        recipients: list[int],
+        *,
+        actor_id: int | None = None,
+    ) -> None:
+        for occurrence_id in await self.repository.get_event_occurrences(
+            event_id, include_hidden=True
+        ):
+            for user_id in recipients:
+                await self.sync_user_reminders(
+                    occurrence_id, user_id, actor_id=actor_id
+                )
+
+    async def schedule_series_reminders(
+        self,
+        series_id: int,
+        user_id: int,
+        *,
+        actor_id: int | None = None,
+    ) -> None:
+        for occurrence_id in await self.repository.get_series_occurrences(series_id):
+            await self.schedule_user_reminders(
+                occurrence_id,
+                user_id,
+                actor_id=actor_id,
+            )
+
+    async def cancel_series_reminders(self, series_id: int, user_id: int) -> None:
+        for occurrence_id in await self.repository.get_series_occurrences(
+            series_id,
+            include_hidden=True,
+        ):
+            await self.sync_user_reminders(occurrence_id, user_id)
+
+    async def schedule_event_reminders(
+        self,
+        event_id: int,
+        *,
+        actor_id: int | None = None,
+    ) -> None:
+        for occurrence_id in await self.repository.get_event_occurrences(event_id):
+            for user_id in await self.repository.get_occurrence_recipients(
+                occurrence_id
+            ):
+                await self.schedule_user_reminders(
+                    occurrence_id,
+                    user_id,
+                    actor_id=actor_id,
+                )
+
+    async def cancel_event_reminders(self, event_id: int) -> None:
+        for occurrence_id in await self.repository.get_event_occurrences(
+            event_id,
+            include_hidden=True,
+        ):
+            for user_id in await self.repository.get_occurrence_recipients(
+                occurrence_id,
+                include_hidden=True,
+            ):
+                await self.cancel_user_reminders(occurrence_id, user_id)
+
+    async def notify_occurrence_changed(
+        self,
+        occurrence_id: int,
+        *,
+        actor_id: int,
+        now: datetime | None = None,
+    ) -> None:
+        occurrence = await self.repository.get_occurrence(occurrence_id)
+        if occurrence is None:
+            return
+        recipients = await self.repository.get_occurrence_recipients(occurrence_id)
+        if not recipients:
+            return
+        current_time = now or datetime.now(UTC)
+        cancelled = occurrence.status == "cancelled"
+        heading = "❌ Занятие отменено" if cancelled else "⚠️ Событие изменилось"
+        details = escape(occurrence.change_note or "Проверьте новые время и место.")
+        revision = int(occurrence.updated_at.timestamp() * 1_000_000)
+        delivery_id = f"community:occurrence-change:{occurrence.id}:{revision}"
+        local_starts_at = occurrence.starts_at.astimezone(self.timezone)
+        message = (
+            f"{heading}: <b>{escape(occurrence.title)}</b>\n"
+            f"{local_starts_at:%d.%m.%Y %H:%M} · "
+            f"{escape(occurrence.place_name or 'место уточняется')}\n"
+            f"{details}\n\n"
+            f'<a href="{escape(self._event_url(occurrence.event_id, delivery_id=delivery_id, content="occurrence_change"), quote=True)}">'
+            "Открыть событие</a>"
+        )
+        await self.queue.enqueue(
+            broadcast_id=delivery_id,
+            actor_id=actor_id,
+            user_ids=recipients,
+            message=message,
+            run_at=current_time,
+        )
+        await self._refresh_occurrence_reminders(
+            occurrence,
+            recipients,
+            actor_id=actor_id,
+            now=current_time,
+        )
+
+    async def reschedule_occurrence_reminders(
+        self,
+        occurrence_id: int,
+        *,
+        actor_id: int,
+        now: datetime | None = None,
+    ) -> None:
+        """Move durable reminders without sending an immediate change message."""
+        occurrence = await self.repository.get_occurrence(occurrence_id)
+        if occurrence is None:
+            return
+        recipients = await self.repository.get_occurrence_recipients(occurrence_id)
+        await self._refresh_occurrence_reminders(
+            occurrence,
+            recipients,
+            actor_id=actor_id,
+            now=now or datetime.now(UTC),
+        )
+
+    async def _refresh_occurrence_reminders(
+        self,
+        occurrence: NotificationOccurrence,
+        recipients: list[int],
+        *,
+        actor_id: int,
+        now: datetime,
+    ) -> None:
+        for user_id in recipients:
+            await self.cancel_user_reminders(occurrence.id, user_id)
+            if occurrence.status != "cancelled":
+                await self.schedule_user_reminders(
+                    occurrence.id,
+                    user_id,
+                    actor_id=actor_id,
+                    now=now,
+                )
+
+    async def notify_application_status(
+        self,
+        application_id: int,
+        event_id: int,
+        application_status: str,
+        *,
+        actor_id: int,
+        decision_message: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        recipients = await self.repository.get_application_recipients(application_id)
+        title = await self.repository.get_event_title(event_id)
+        if not recipients or title is None:
+            return
+        labels = {
+            "approved": "✅ Заявка подтверждена",
+            "waitlisted": "⏳ Вы в листе ожидания",
+            "rejected": "Заявка не подтверждена",
+        }
+        label = labels.get(application_status, "Статус заявки изменён")
+        delivery_id = (
+            f"community:application:{application_id}:{application_status}:"
+            f"{int((now or datetime.now(UTC)).timestamp() * 1_000_000)}"
+        )
+        event_link = escape(
+            self._event_url(
+                event_id,
+                delivery_id=delivery_id,
+                content="application_status",
+            ),
+            quote=True,
+        )
+        if application_status == "rejected":
+            body = decision_message or (
+                f"Привет! Твоя заявка на «{title}» не прошла отбор. "
+                "Спасибо за интерес к мероприятию. Следи за афишей — "
+                "впереди будут новые возможности."
+            )
+            message = f'{escape(body).replace(chr(10), "<br>")}\n\n<a href="{event_link}">Открыть событие</a>'
+        else:
+            message = (
+                f"{label}: <b>{escape(title)}</b>\n\n"
+                f'<a href="{event_link}">Открыть событие</a>'
+            )
+        await self.queue.enqueue(
+            broadcast_id=delivery_id,
+            actor_id=actor_id,
+            user_ids=recipients,
+            message=message,
+            run_at=now or datetime.now(UTC),
+        )

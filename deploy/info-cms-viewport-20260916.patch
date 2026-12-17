@@ -1,0 +1,25 @@
+--- a/frontend/components/admin-cms.tsx
++++ b/frontend/components/admin-cms.tsx
+@@ -69,18 +69,14 @@
+ 
+   useEffect(() => {
+     const root = document.documentElement;
+-    root.dataset.cmsViewportLayout = "visual-v2";
++    root.dataset.cmsViewportLayout = "visual-v3";
+     const visualViewport = window.visualViewport;
+     const updateViewport = () => {
+-      const screenWidth = window.screen.width;
+-      const normalizedScreenWidth = screenWidth > 800 && window.devicePixelRatio > 1.5
+-        ? screenWidth / window.devicePixelRatio
+-        : screenWidth;
++      // Viewport sizes are already CSS pixels, including on Retina screens.
++      // Do not include clientWidth: compact CSS can constrain it to the previous width.
+       const effectiveWidth = Math.max(280, Math.round(Math.min(
+         window.innerWidth,
+-        document.documentElement.clientWidth || window.innerWidth,
+-        visualViewport?.width || window.innerWidth,
+-        normalizedScreenWidth || window.innerWidth
++        visualViewport?.width || window.innerWidth
+       )));
+       root.style.setProperty("--cms-visual-viewport-width", `${effectiveWidth}px`);
+       root.classList.toggle("cmsVisualCompact", effectiveWidth <= 800);

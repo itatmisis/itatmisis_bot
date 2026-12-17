@@ -1,0 +1,9 @@
+# Native photo decoding tests; no production credentials or network at runtime.
+FROM python:3.12.3-alpine@sha256:32385e61c3414ffa5a6dbf52feace89f758ad68709a48d376d56a0232162665a
+RUN apk add --no-cache libzbar
+COPY requirements/base.txt /requirements.txt
+RUN pip install --no-cache-dir -r /requirements.txt pytest==8.3.5 pytest-asyncio==0.25.3 qrcode==8.2 httpx==0.28.1
+WORKDIR /work
+ENV PYTHONPATH=/work/src PYTHONDONTWRITEBYTECODE=1 QR_NATIVE_TESTS=1
+USER 10001:10001
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_photo_checkin.py"]

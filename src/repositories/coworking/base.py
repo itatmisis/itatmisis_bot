@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 
 class CoworkingRepositoryBase(ABC):
     @abstractmethod
-    def get_status(
+    async def get_status(
         self,
     ) -> CoworkingStatus | None:
         """Получение текущего статуса коворкинга
@@ -17,7 +17,9 @@ class CoworkingRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def set_status(self, tg_id: int, status: str, duration: int | None = None) -> None:
+    async def set_status(
+        self, tg_id: int, status: str, duration: int | None = None
+    ) -> None:
         """Сохранение нового статуса коворкинга
 
         Args:
@@ -29,7 +31,7 @@ class CoworkingRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def set_coworking_notifications(self, tg_id: int, subscribed: bool) -> None:
+    async def set_coworking_notifications(self, tg_id: int, subscribed: bool) -> None:
         """Обновляет статус подписки на уведомления об изменении статуса коворкинга
 
         Args:
@@ -39,12 +41,12 @@ class CoworkingRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_coworking_notifications(self, tg_id: int) -> bool:
+    async def get_coworking_notifications(self, tg_id: int) -> bool:
         """Проверяет подписал ли пользователь на уведомления об изменении статуса коворкинга"""
         raise NotImplementedError
 
     @abstractmethod
-    def get_coworking_subscribed(self) -> list[int]:
+    async def get_coworking_subscribed(self) -> list[int]:
         """Получение пользователей подписанных на уведомления об изменении статуса коворкинга
 
         Returns:
@@ -53,6 +55,5 @@ class CoworkingRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def subscribe(self, tg_id: int) -> None:
-
+    async def subscribe(self, tg_id: int) -> None:
         raise NotImplementedError

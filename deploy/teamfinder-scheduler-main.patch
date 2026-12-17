@@ -1,0 +1,462 @@
+From c045fcca9e5fa02bf6d8f96b0bd719fd44111e0e Mon Sep 17 00:00:00 2001
+From: Daniil Efimov <danyefimoff@gmail.com>
+Date: Sun, 6 Sep 2026 22:00:18 +0300
+Subject: [PATCH] Fix scheduler digest transaction and monitor successful
+ cycles
+
+---
+ .gitlab-ci.yml                              | 86 +++++++++---------
+ backend/jobs/close_hackathons.py            | 76 +++++++++++++---
+ backend/jobs/healthcheck.py                 | 21 +++++
+ backend/tests/integration/test_scheduler.py | 96 +++++++++++++++++++++
+ backend/tests/unit/test_scheduler_health.py | 18 ++++
+ docker-compose.dev.yaml                     |  2 +-
+ docker-compose.prod.yaml                    |  2 +-
+ docker-compose.test.yaml                    | 13 ++-
+ docker-compose.yml                          |  2 +-
+ 9 files changed, 251 insertions(+), 65 deletions(-)
+ create mode 100644 backend/jobs/healthcheck.py
+ create mode 100644 backend/tests/integration/test_scheduler.py
+ create mode 100644 backend/tests/unit/test_scheduler_health.py
+
+diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml
+index 7669f3a5..022e3829 100644
+--- a/.gitlab-ci.yml
++++ b/.gitlab-ci.yml
+@@ -53,48 +53,48 @@ frontend-lint:
+     - npm run format:check
+     - npm run lint
+ 
+-# backend-tests:
+-#   extends:
+-#     - .check-rules
+-
+-#   stage: check
+-#   image: docker:27-cli
+-
+-#   tags:
+-#     - teamfinder-test
+-
+-#   script:
+-#     - |
+-#       set -eu
+-
+-#       docker compose -f docker-compose.test.yaml build
+-
+-#       docker compose -f docker-compose.test.yaml up \
+-#         --abort-on-container-exit \
+-#         --exit-code-from backend-test
+-
+-#   after_script:
+-#     - mkdir -p backend/test-results
+-#     - >
+-#       docker compose -f docker-compose.test.yaml
+-#       cp backend-test:/app/test-results/. backend/test-results
+-#       || true
+-#     - >
+-#       sed -i 's|<source>/app</source>|<source>backend</source>|g'
+-#       backend/test-results/coverage.xml || true
+-#     - docker compose -f docker-compose.test.yaml down -v --remove-orphans || true
+-
+-#   coverage: '/(?i)TOTAL.*?(\d+(?:\.\d+)?)%/'
+-
+-#   artifacts:
+-#     when: always
+-#     paths:
+-#       - backend/test-results
+-#     reports:
+-#       coverage_report:
+-#         coverage_format: cobertura
+-#         path: backend/test-results/coverage.xml
+-#       junit: backend/test-results/report.xml
++backend-tests:
++  extends:
++    - .check-rules
++
++  stage: check
++  image: docker:27-cli
++
++  tags:
++    - teamfinder-test
++
++  script:
++    - |
++      set -eu
++
++      docker compose -p "teamfinder-test-${CI_PIPELINE_ID}" -f docker-compose.test.yaml build
++
++      docker compose -p "teamfinder-test-${CI_PIPELINE_ID}" -f docker-compose.test.yaml up \
++        --abort-on-container-exit \
++        --exit-code-from backend-test
++
++  after_script:
++    - mkdir -p backend/test-results
++    - >
++      docker compose -p "teamfinder-test-${CI_PIPELINE_ID}" -f docker-compose.test.yaml
++      cp backend-test:/app/test-results/. backend/test-results
++      || true
++    - >
++      sed -i 's|<source>/app</source>|<source>backend</source>|g'
++      backend/test-results/coverage.xml || true
++    - docker compose -p "teamfinder-test-${CI_PIPELINE_ID}" -f docker-compose.test.yaml down -v --remove-orphans || true
++
++  coverage: '/(?i)TOTAL.*?(\d+(?:\.\d+)?)%/'
++
++  artifacts:
++    when: always
++    paths:
++      - backend/test-results
++    reports:
++      coverage_report:
++        coverage_format: cobertura
++        path: backend/test-results/coverage.xml
++      junit: backend/test-results/report.xml
+ 
+ build-images:
+   extends:
+@@ -111,7 +111,7 @@ build-images:
+ 
+   needs:
+     - frontend-lint
+-    # - backend-tests
++    - backend-tests
+ 
+   parallel:
+     matrix:
+diff --git a/backend/jobs/close_hackathons.py b/backend/jobs/close_hackathons.py
+index bc4526b6..64f9c8d4 100644
+--- a/backend/jobs/close_hackathons.py
++++ b/backend/jobs/close_hackathons.py
+@@ -1,6 +1,12 @@
+ import asyncio
++import json
++import logging
+ import os
++from pathlib import Path
++import signal
++import time
+ from sqlalchemy import text
++from sqlalchemy.engine import URL
+ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+ 
+ POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
+@@ -9,10 +15,12 @@ POSTGRES_DB = os.getenv("POSTGRES_DB")
+ POSTGRES_USER = os.getenv("POSTGRES_USER")
+ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD")
+ 
+-DATABASE_URL = (
+-    f"postgresql+asyncpg://{POSTGRES_USER}:{POSTGRES_PASSWORD}"
+-    f"@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
++DATABASE_URL = URL.create(
++    "postgresql+asyncpg", username=POSTGRES_USER, password=POSTGRES_PASSWORD,
++    host=POSTGRES_HOST, port=POSTGRES_PORT, database=POSTGRES_DB,
+ )
++HEARTBEAT_PATH = Path(os.getenv("SCHEDULER_HEARTBEAT_PATH", "/tmp/teamfinder-scheduler-heartbeat.json"))
++log = logging.getLogger(__name__)
+ DIGEST_IMAGE_LINK = (
+   f"{os.getenv('S3_PUBLIC_BASE_URL', '').rstrip('/')}/system/notifications/hacks_digest.png"
+ )
+@@ -114,7 +122,7 @@ digest_hackathons AS (
+ digest_payload AS (
+   SELECT jsonb_build_object(
+     'week', to_char(now() AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
+-    'image_link', :digest_image_link,
++    'image_link', CAST(:digest_image_link AS text),
+     'hackathons', jsonb_agg(
+       jsonb_build_object(
+         'id', id,
+@@ -174,21 +182,65 @@ def validate_postgres() -> list[str]:
+     
+   return missing_fields
+     
++async def run_cycle(session_factory, heartbeat_path=HEARTBEAT_PATH):
++    # Closing and digest delivery are independent jobs. A digest failure must
++    # not roll back the already completed expiry transaction.
++    async with session_factory() as session:
++        async with session.begin():
++            closed = dict((await session.execute(SQL)).mappings().one())
++        async with session.begin():
++            digests = (await session.execute(
++                DIGEST_SQL, {"digest_image_link": DIGEST_IMAGE_LINK}
++            )).scalar_one()
++    heartbeat = {
++        "pid": os.getpid(), "monotonic": time.monotonic(),
++        "completed_at": time.time(), "closed": closed, "digests": digests,
++    }
++    temporary = heartbeat_path.with_suffix(".tmp")
++    temporary.write_text(json.dumps(heartbeat), encoding="utf-8")
++    temporary.replace(heartbeat_path)
++    log.info("scheduler_cycle_ok closed=%s digests=%s", closed, digests)
++    return heartbeat
++
++
+ async def main():
+     interval = int(os.getenv("CLOSE_JOB_INTERVAL", "60"))
++    if interval < 1 or interval > 3600:
++        raise ValueError("CLOSE_JOB_INTERVAL must be between 1 and 3600 seconds")
+     
+     if missing_fields := validate_postgres():
+       raise RuntimeError(f"Postgres fields are not set: {",".join(missing_fields)}")
+ 
+-    engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
++    engine = create_async_engine(
++        DATABASE_URL, pool_pre_ping=True, connect_args={"command_timeout": 30},
++        hide_parameters=True,
++    )
+     Session = async_sessionmaker(engine, expire_on_commit=False)
+-
+-    while True:
+-        async with Session() as s:
+-            async with s.begin():
+-                await s.execute(SQL)
+-                await s.execute(DIGEST_SQL, {"digest_image_link": DIGEST_IMAGE_LINK})
+-        await asyncio.sleep(interval)
++    stop = asyncio.Event()
++    loop = asyncio.get_running_loop()
++    for signum in (signal.SIGTERM, signal.SIGINT):
++        loop.add_signal_handler(signum, stop.set)
++    HEARTBEAT_PATH.unlink(missing_ok=True)
++    failures = 0
++    try:
++        while not stop.is_set():
++            try:
++                await run_cycle(Session)
++                failures = 0
++                delay = interval
++            except Exception as error:
++                failures += 1
++                # No SQL parameters or connection credentials in the journal.
++                log.error("scheduler_cycle_failed error=%s failures=%s", type(error).__name__, failures)
++                delay = min(60, 2 ** min(failures, 6))
++            try:
++                await asyncio.wait_for(stop.wait(), timeout=delay)
++            except TimeoutError:
++                pass
++    finally:
++        HEARTBEAT_PATH.unlink(missing_ok=True)
++        await engine.dispose()
+ 
+ if __name__ == "__main__":
++    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+     asyncio.run(main())
+diff --git a/backend/jobs/healthcheck.py b/backend/jobs/healthcheck.py
+new file mode 100644
+index 00000000..684505d8
+--- /dev/null
++++ b/backend/jobs/healthcheck.py
+@@ -0,0 +1,21 @@
++"""Check a completed scheduler transaction, not just a living process."""
++import json
++import os
++from pathlib import Path
++import time
++
++
++def healthy(path: Path, max_age: float) -> bool:
++    try:
++        data = json.loads(path.read_text(encoding="utf-8"))
++        age = time.monotonic() - float(data["monotonic"])
++        os.kill(int(data["pid"]), 0)
++        return 0 <= age <= max_age
++    except (OSError, ValueError, KeyError, TypeError):
++        return False
++
++
++if __name__ == "__main__":
++    path = Path(os.getenv("SCHEDULER_HEARTBEAT_PATH", "/tmp/teamfinder-scheduler-heartbeat.json"))
++    max_age = max(180, 3 * int(os.getenv("CLOSE_JOB_INTERVAL", "60")))
++    raise SystemExit(0 if healthy(path, max_age) else 1)
+diff --git a/backend/tests/integration/test_scheduler.py b/backend/tests/integration/test_scheduler.py
+new file mode 100644
+index 00000000..dc8ea67d
+--- /dev/null
++++ b/backend/tests/integration/test_scheduler.py
+@@ -0,0 +1,96 @@
++from contextlib import asynccontextmanager
++import json
++
++import pytest
++from sqlalchemy import text
++from sqlalchemy.exc import ProgrammingError
++from sqlalchemy.ext.asyncio import async_sessionmaker
++
++from jobs import close_hackathons as scheduler
++
++
++@asynccontextmanager
++async def isolated_sessions(engine):
++    async with engine.connect() as connection:
++        transaction = await connection.begin()
++        try:
++            yield async_sessionmaker(
++                bind=connection, expire_on_commit=False,
++                join_transaction_mode="create_savepoint",
++            )
++        finally:
++            await transaction.rollback()
++
++
++async def seed(sessions):
++    async with sessions() as session, session.begin():
++        user = (await session.execute(text(
++            "INSERT INTO users (telegram_id) VALUES (-90906001) RETURNING id"
++        ))).scalar_one()
++        due = (await session.execute(text("""
++            INSERT INTO hackathon (name, start_date, end_date)
++            VALUES ('Expired integration event', now() - interval '3 days', now() - interval '2 days')
++            RETURNING id
++        """))).scalar_one()
++        future = (await session.execute(text("""
++            INSERT INTO hackathon (name, start_date, end_date)
++            VALUES ('Future integration event', now() + interval '2 days', now() + interval '3 days')
++            RETURNING id
++        """))).scalar_one()
++        team = (await session.execute(text("""
++            INSERT INTO team (hackathon_id, captain_id, name)
++            VALUES (:hack, :captain, 'Integration team') RETURNING id
++        """), {"hack": due, "captain": user})).scalar_one()
++        request = (await session.execute(text("""
++            INSERT INTO team_request (team_id, user_id) VALUES (:team, :user) RETURNING id
++        """), {"team": team, "user": user})).scalar_one()
++        await session.execute(text("""
++            INSERT INTO digest_schedule (id, weekday, send_time)
++            VALUES (1, EXTRACT(ISODOW FROM now() AT TIME ZONE 'Europe/Moscow'),
++                    CAST(date_trunc('minute', now() AT TIME ZONE 'Europe/Moscow') AS time))
++            ON CONFLICT (id) DO UPDATE SET weekday=EXCLUDED.weekday, send_time=EXCLUDED.send_time
++        """))
++        return user, due, future, team, request
++
++
++async def test_cycle_closes_expired_work_and_digest_is_idempotent(engine, tmp_path):
++    async with isolated_sessions(engine) as sessions:
++        user, due, future, team, request = await seed(sessions)
++        heartbeat = tmp_path / "heartbeat.json"
++        first = await scheduler.run_cycle(sessions, heartbeat)
++        assert first["closed"] == {
++            "hackathons_closed": 1, "teams_hidden": 1, "team_requests_expired": 1,
++        }
++        assert first["digests"] == 1
++        second = await scheduler.run_cycle(sessions, heartbeat)
++        assert second["closed"]["hackathons_closed"] == 0
++        assert second["digests"] == 0
++        assert json.loads(heartbeat.read_text())["completed_at"] >= first["completed_at"]
++        async with sessions() as session:
++            for table, identifier, expected in [
++                ("hackathon", due, "closed"), ("hackathon", future, "open"),
++                ("team", team, "hidden"), ("team_request", request, "expired"),
++            ]:
++                assert (await session.execute(text(
++                    f"SELECT status FROM {table} WHERE id=:id"
++                ), {"id": identifier})).scalar_one() == expected
++            payload = (await session.execute(text(
++                "SELECT payload FROM notification WHERE user_id=:user AND type='hackathon_digest'"
++            ), {"user": user})).scalar_one()
++            assert payload["image_link"] == scheduler.DIGEST_IMAGE_LINK
++            assert [h["id"] for h in payload["hackathons"]] == [future]
++
++
++async def test_digest_failure_does_not_rollback_closing_or_refresh_heartbeat(engine, tmp_path, monkeypatch):
++    async with isolated_sessions(engine) as sessions:
++        _, due, _, _, _ = await seed(sessions)
++        heartbeat = tmp_path / "heartbeat.json"
++        heartbeat.write_text('{"completed_at": 123}')
++        monkeypatch.setattr(scheduler, "DIGEST_SQL", text("SELECT * FROM missing_digest_test_table"))
++        with pytest.raises(ProgrammingError):
++            await scheduler.run_cycle(sessions, heartbeat)
++        assert json.loads(heartbeat.read_text()) == {"completed_at": 123}
++        async with sessions() as session:
++            assert (await session.execute(text(
++                "SELECT status FROM hackathon WHERE id=:id"
++            ), {"id": due})).scalar_one() == "closed"
+diff --git a/backend/tests/unit/test_scheduler_health.py b/backend/tests/unit/test_scheduler_health.py
+new file mode 100644
+index 00000000..5e52b998
+--- /dev/null
++++ b/backend/tests/unit/test_scheduler_health.py
+@@ -0,0 +1,18 @@
++import json
++import os
++import time
++
++from jobs.healthcheck import healthy
++
++
++def test_health_requires_recent_success_and_live_process(tmp_path):
++    path = tmp_path / "heartbeat.json"
++    assert not healthy(path, 180)
++    path.write_text(json.dumps({"pid": os.getpid(), "monotonic": time.monotonic()}))
++    assert healthy(path, 180)
++    path.write_text(json.dumps({"pid": os.getpid(), "monotonic": time.monotonic() - 181}))
++    assert not healthy(path, 180)
++    path.write_text(json.dumps({"pid": 99999999, "monotonic": time.monotonic()}))
++    assert not healthy(path, 180)
++    path.write_text("not json")
++    assert not healthy(path, 180)
+diff --git a/docker-compose.dev.yaml b/docker-compose.dev.yaml
+index a21efefe..8efebe71 100644
+--- a/docker-compose.dev.yaml
++++ b/docker-compose.dev.yaml
+@@ -230,7 +230,7 @@ services:
+       - CLOSE_JOB_INTERVAL=${CLOSE_JOB_INTERVAL}
+ 
+     healthcheck:
+-      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
++      test: ["CMD", "python", "-m", "jobs.healthcheck"]
+       interval: 10s
+       timeout: 3s
+       retries: 3
+diff --git a/docker-compose.prod.yaml b/docker-compose.prod.yaml
+index f92319e8..4d154efe 100644
+--- a/docker-compose.prod.yaml
++++ b/docker-compose.prod.yaml
+@@ -230,7 +230,7 @@ services:
+       - CLOSE_JOB_INTERVAL=${CLOSE_JOB_INTERVAL}
+ 
+     healthcheck:
+-      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
++      test: ["CMD", "python", "-m", "jobs.healthcheck"]
+       interval: 10s
+       timeout: 3s
+       retries: 3
+diff --git a/docker-compose.test.yaml b/docker-compose.test.yaml
+index e6c9576c..bf203c13 100644
+--- a/docker-compose.test.yaml
++++ b/docker-compose.test.yaml
+@@ -24,15 +24,14 @@ services:
+       context: backend
+       dockerfile: Dockerfile.test
+ 
+-    command: >
+-      sh -ec "
++    command:
++      - sh
++      - -ec
++      - >-
+         alembic -c /app/alembic.ini upgrade head &&
+-        pytest tests -v --tb=short
+-        --cov
+-        --cov-report=term
+-        --cov-report=xml:/app/test-results/coverage.xml
++        pytest tests -v --tb=short --cov
++        --cov-report=term --cov-report=xml:/app/test-results/coverage.xml
+         --junitxml=/app/test-results/report.xml
+-      "
+ 
+     environment:
+       APP_ENV: test
+diff --git a/docker-compose.yml b/docker-compose.yml
+index b7a0bdd1..8231577f 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -142,7 +142,7 @@ services:
+     env_file:
+       - .env
+     healthcheck:
+-      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
++      test: ["CMD", "python", "-m", "jobs.healthcheck"]
+       interval: 10s
+       timeout: 3s
+       retries: 3
+-- 
+2.48.1
+

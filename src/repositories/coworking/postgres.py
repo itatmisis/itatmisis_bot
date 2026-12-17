@@ -1,52 +1,59 @@
-import psycopg2
-import typing as tp
+from __future__ import annotations
+
 import datetime as dt
+import typing as tp
+
+import asyncpg
+
 from .base import CoworkingRepositoryBase
 from .models import COWORKING_STATUS, CoworkingStatus
 
 
 class CoworkingRepositoryPostgres(CoworkingRepositoryBase):
-    def __init__(self, connection: psycopg2.extensions.connection) -> None:
-        self.conn = connection
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self.pool = pool
 
-    def get_status(
-        self,
-    ) -> CoworkingStatus | None:
-        cur = self.conn.cursor()
-        cur.execute(
+    async def get_status(self) -> CoworkingStatus | None:
+        row = await self.pool.fetchrow(
             """
-                select
-                    tu.id,
-                    tu.first_name,
-                    tu.username,
-                    cw.status,
-                    cw.duration,
-                    cw.created_at
-                from coworking cw
-                join telegram_users tu
-                on cw.responsible_id = tu.id
-                order by cw.created_at desc limit 1;
+            SELECT
+                tu.id,
+                tu.first_name,
+                tu.last_name,
+                tu.username,
+                cw.status,
+                cw.duration,
+                cw.created_at
+            FROM coworking AS cw
+            JOIN telegram_users AS tu ON cw.responsible_id = tu.id
+            ORDER BY cw.created_at DESC
+            LIMIT 1
             """
         )
-        result = cur.fetchone()
-        if result is None:
+        if row is None:
             return None
-        tg_id, first_name, username, status, duration, created_at = result
         mention = (
-            f"@{username}"
-            if username is not None
-            else f"[{first_name}](tg://user?id={tg_id})"
+            f"@{row['username']}"
+            if row["username"] is not None
+            else f"[{row['first_name']}](tg://user?id={row['id']})"
         )
-
-        cur.close()
         return CoworkingStatus(
             responsible_mention=mention,
-            status=status,
-            duration=duration,
-            time=created_at,
+            status=row["status"],
+            duration=row["duration"],
+            time=row["created_at"],
+            responsible_id=row["id"],
+            responsible_name=(
+                " ".join(
+                    value for value in (row["first_name"], row["last_name"]) if value
+                )
+                or row["username"]
+                or str(row["id"])
+            ),
+            responsible_username=row["username"],
         )
 
-    def set_status(
+    async def set_status(
         self,
         tg_id: int,
         status: tp.Annotated[str, COWORKING_STATUS],
@@ -56,65 +63,40 @@ class CoworkingRepositoryPostgres(CoworkingRepositoryBase):
             raise ValueError("Invalid status value (must be 'open' or 'close')")
         if duration is not None and duration < 0:
             raise ValueError("Invalid duration value (must be positive)")
-
-        cur = self.conn.cursor()
-        cur.execute(
-            "insert into coworking(responsible_id, status, duration, created_at) values (%s, %s, %s, %s);",
-            (tg_id, status, duration, dt.datetime.now()),
-        )
-        self.conn.commit()
-        cur.close()
-
-    def subscribe(self, tg_id: int) -> None:
-        cur = self.conn.cursor()
-        cur.execute(
-            "update subscriptions set coworking = true where id = %s;",
-            (tg_id,),
-        )
-        self.conn.commit()
-        cur.close()
-
-    def subscribed_users(self) -> list[int]:
-        cur = self.conn.cursor()
-        cur.execute("select id from subscriptions where coworking = true;")
-        result = cur.fetchall()
-        cur.close()
-        return [row[0] for row in result]
-
-    def set_coworking_notifications(self, tg_id: int, subscribed: bool) -> None:
-        cur = self.conn.cursor()
-        cur.execute(
+        await self.pool.execute(
             """
-            update subscriptions set coworking = %s where id = %s;
+            INSERT INTO coworking (responsible_id, status, duration, created_at)
+            VALUES ($1, $2, $3, $4)
             """,
-            (
-                subscribed,
-                tg_id,
-            ),
+            tg_id,
+            status,
+            duration,
+            dt.datetime.now(),
         )
-        self.conn.commit()
-        cur.close()
 
-    def get_coworking_notifications(self, tg_id: int) -> bool:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                    select coworking from subscriptions where id = %s;
-                    """,
-            (tg_id,),
+    async def subscribe(self, tg_id: int) -> None:
+        await self.set_coworking_notifications(tg_id, True)
+
+    async def subscribed_users(self) -> list[int]:
+        return await self.get_coworking_subscribed()
+
+    async def set_coworking_notifications(self, tg_id: int, subscribed: bool) -> None:
+        await self.pool.execute(
+            "UPDATE subscriptions SET coworking = $1 WHERE id = $2",
+            subscribed,
+            tg_id,
         )
-        coworking = cur.fetchone()
-        if coworking is None:
-            raise ValueError
-        return coworking[0]
 
-    def get_coworking_subscribed(self) -> list[int]:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                    select id from subscriptions where coworking = true;
-                    """
+    async def get_coworking_notifications(self, tg_id: int) -> bool:
+        value = await self.pool.fetchval(
+            "SELECT coworking FROM subscriptions WHERE id = $1", tg_id
         )
-        users = [i[0] for i in cur.fetchall()]
+        if value is None:
+            raise ValueError(f"Subscriptions not found for user {tg_id}")
+        return value
 
-        return users
+    async def get_coworking_subscribed(self) -> list[int]:
+        rows = await self.pool.fetch(
+            "SELECT id FROM subscriptions WHERE coworking = TRUE"
+        )
+        return [row["id"] for row in rows]

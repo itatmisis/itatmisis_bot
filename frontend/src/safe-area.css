@@ -1,0 +1,61 @@
+/* Telegram's system and content insets describe separate occupied areas.
+   CSS env() is a fallback for the system inset, not an additional inset.
+   The SDK updates these variables on fullscreen, viewport and orientation changes. */
+:root {
+  --app-safe-top: calc(var(--tg-safe-area-inset-top, env(safe-area-inset-top, 0px)) + var(--tg-content-safe-area-inset-top, 0px));
+  --app-safe-bottom: calc(var(--tg-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
+  --app-safe-left: calc(var(--tg-safe-area-inset-left, env(safe-area-inset-left, 0px)) + var(--tg-content-safe-area-inset-left, 0px));
+  --app-safe-right: calc(var(--tg-safe-area-inset-right, env(safe-area-inset-right, 0px)) + var(--tg-content-safe-area-inset-right, 0px));
+  --app-topbar-height: calc(61px + var(--app-safe-top));
+}
+
+html { scroll-padding-top: calc(var(--app-topbar-height) + 8px); }
+.app-shell { padding-bottom: calc(88px + var(--app-safe-bottom)); }
+.topbar {
+  min-height: var(--app-topbar-height);
+  padding-top: calc(8px + var(--app-safe-top));
+  padding-left: calc(var(--ui-layout-content-inset) + var(--app-safe-left));
+  padding-right: calc(var(--ui-layout-content-inset) + var(--app-safe-right));
+  background: var(--bg);
+}
+.page {
+  padding-left: calc(var(--ui-layout-content-inset) + var(--app-safe-left));
+  padding-right: calc(var(--ui-layout-content-inset) + var(--app-safe-right));
+}
+.view-switch-sticky, .error-banner { top: var(--app-topbar-height); }
+.tabbar {
+  bottom: calc(8px + var(--app-safe-bottom));
+  left: calc(10px + var(--app-safe-left));
+  right: calc(10px + var(--app-safe-right));
+  max-width: min(650px, calc(100vw - 20px - var(--app-safe-left) - var(--app-safe-right)));
+}
+.sheet {
+  max-height: calc(100% - max(50px, var(--app-safe-top)));
+  padding-bottom: calc(32px + var(--app-safe-bottom));
+}
+.sheet--with-tabbar { padding-bottom: calc(112px + var(--app-safe-bottom)); }
+.admin-editor-sheet {
+  top: var(--app-safe-top);
+  padding-top: 18px;
+  padding-bottom: calc(30px + var(--app-safe-bottom));
+}
+.visibility-gate {
+  padding-top: calc(24px + var(--app-safe-top));
+  padding-bottom: calc(24px + var(--app-safe-bottom));
+}
+
+@media (min-width: 901px) {
+  .admin-nav, .assignment-panel, .club-position-form {
+    top: calc(var(--app-topbar-height) + 12px);
+  }
+}
+
+@media (max-width: 700px) {
+  .event-dialog .sheet {
+    top: var(--app-safe-top);
+    height: calc(100% - var(--app-safe-top));
+    max-height: none;
+    padding-left: calc(var(--ui-layout-content-inset) + var(--app-safe-left));
+    padding-right: calc(var(--ui-layout-content-inset) + var(--app-safe-right));
+  }
+}

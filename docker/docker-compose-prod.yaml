@@ -1,42 +1,237 @@
 name: itam-prod-bot
+
+x-bot-build: &bot-build
+  build:
+    context: ../
+    dockerfile: ./docker/Dockerfile
+    args:
+      VITE_BASE_PATH: /community/app/
+      VITE_API_BASE_URL: /community
+      VITE_APP_VERSION: ${RELEASE_COMMIT:-unknown}
+      RELEASE_COMMIT: ${RELEASE_COMMIT:-unknown}
+
+x-logging: &default-logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+# Keep a longer bot/worker history for incident correlation without unbounded disk use.
+x-bot-logging: &bot-logging
+  driver: local
+  options:
+    max-size: "25m"
+    max-file: "12"
+
+x-api-service: &api-service
+  <<: *bot-build
+  image: itam-prod-bot-api:latest
+  restart: unless-stopped
+  env_file:
+    - ${ITAM_RUNTIME_ENV_FILE:-../.env.runtime}
+  volumes:
+    - media-uploads:/data/uploads
+    - academic-credit:/data/academic-credit
+  command: python3 src/web_main.py
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  cpus: 2.0
+  mem_limit: 1024m
+  pids_limit: 256
+  ulimits:
+    nofile:
+      soft: 16384
+      hard: 16384
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging: *default-logging
+
 volumes:
   redis:
-  redis-config:
+    external: true
+    name: itam-prod-bot_redis
   postgres-data:
+  media-uploads:
+  academic-credit:
+
 services:
   redis:
-    image: redis:latest
-    command: redis-server
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    user: "999:1000"
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
+    env_file:
+      - ${ITAM_REDIS_ENV_FILE:-../.env.redis}
     restart: unless-stopped
     volumes:
-      - "redis:/var/lib/redis"
-      - "redis-config:/usr/local/etc/redis/redis.conf"
+      - redis:/data
     ports:
       - "127.0.0.1:6399:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$${REDIS_PASSWORD} redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
   postgres:
-    image: postgres:15
+    image: postgres:15@sha256:3b0d656f5fff31c7d8a64f500a703dcf3f35e98ce78f602831a73059a5e6a012
+    user: "999:999"
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
     restart: unless-stopped
     environment:
-        TZ: 'GMT+3'
-        PGTZ: 'GMT+3'
+      TZ: GMT+3
+      PGTZ: GMT+3
     env_file:
-      - ../.env
+      - ${ITAM_POSTGRES_ENV_FILE:-../.env.postgres}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     ports:
-      - "5322:5432"
+      - "127.0.0.1:5322:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    cpus: 4.0
+    mem_limit: 1536m
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=16m,mode=3775,uid=999,gid=999
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  migrate:
+    <<: *bot-build
+    env_file:
+      - ${ITAM_POSTGRES_ENV_FILE:-../.env.postgres}
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    command: python3 scripts/migrate.py
+    depends_on:
+      postgres:
+        condition: service_healthy
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
   bot:
-      build:
-        context: ../
-        dockerfile: ./docker/Dockerfile
-      restart: unless-stopped
-      network_mode: host
-      env_file:
-        - ../.env
-      environment:
-        - "POSTGRES_HOST=127.0.0.1"
-        - "POSTGRES_PORT=5322"
-        - "REDIS_HOST=127.0.0.1"
-        - "REDIS_PORT=6399"
-        - "TZ=Europe/Moscow"
-      command: python3 src/main.py
+    <<: *bot-build
+    restart: unless-stopped
+    env_file:
+      - ${ITAM_RUNTIME_ENV_FILE:-../.env.runtime}
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      TZ: Europe/Moscow
+      WORKER_HEARTBEAT_DIR: /tmp/itam-workers
+      ACADEMIC_CREDIT_DIR: /data/academic-credit
+    volumes:
+      - academic-credit:/data/academic-credit
+    command: python3 src/main.py
+    healthcheck:
+      test: ["CMD", "python3", "src/utils/worker_heartbeat.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    cpus: 1.5
+    mem_limit: 768m
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *bot-logging
+
+  api_blue:
+    <<: *api-service
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      API_HOST: 0.0.0.0
+      API_PORT: 8008
+      API_WORKERS: "2"
+      APP_ENVIRONMENT: production
+      MEDIA_UPLOAD_DIR: /data/uploads
+      ACADEMIC_CREDIT_DIR: /data/academic-credit
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://itatmisis.ru/community/uploads}
+      TZ: Europe/Moscow
+    ports:
+      - "127.0.0.1:8008:8008"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8008/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api_green:
+    <<: *api-service
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      API_HOST: 0.0.0.0
+      API_PORT: 8009
+      API_WORKERS: "2"
+      APP_ENVIRONMENT: production
+      MEDIA_UPLOAD_DIR: /data/uploads
+      ACADEMIC_CREDIT_DIR: /data/academic-credit
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://itatmisis.ru/community/uploads}
+      TZ: Europe/Moscow
+    ports:
+      - "127.0.0.1:8009:8009"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8009/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10

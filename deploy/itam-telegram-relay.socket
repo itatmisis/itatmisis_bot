@@ -1,0 +1,11 @@
+[Unit]
+Description=Internal TLS passthrough for the Telegram Bot API
+
+[Socket]
+ListenStream=172.22.0.1:1443
+FreeBind=yes
+NoDelay=yes
+Backlog=32
+
+[Install]
+WantedBy=sockets.target

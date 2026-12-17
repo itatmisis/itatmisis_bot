@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: itam_test
+          POSTGRES_PASSWORD: itam_test_password
+          POSTGRES_DB: itam_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U itam_test -d itam_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/dev.txt
+      - name: Run backend unit tests
+        run: python -m pytest -q tests
+      - name: Compile Python sources
+        run: python -m compileall -q src scripts tests integration_tests
+      - name: Type-check asynchronous database layer
+        env:
+          PYTHONPATH: src
+        run: >-
+          python -m mypy --ignore-missing-imports
+          src
+      - name: Apply migrations and verify idempotency
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: 5432
+          POSTGRES_USER: itam_test
+          POSTGRES_PASSWORD: itam_test_password
+          POSTGRES_DB: itam_test
+        run: |
+          python scripts/migrate.py
+          python scripts/migrate.py
+          python scripts/migrate.py --check
+      - name: Run PostgreSQL, Redis and web integration tests
+        env:
+          PYTHONPATH: src
+          ITAM_TEST_DATABASE: "1"
+          ITAM_WEB_TEST: "1"
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: 5432
+          POSTGRES_USER: itam_test
+          POSTGRES_PASSWORD: itam_test_password
+          POSTGRES_DB: itam_test
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+        run: python -m pytest -q integration_tests
+      - name: Audit Python dependencies
+        run: python -m pip_audit -r requirements/production.txt
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Type-check and build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Audit production frontend dependencies
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
+  image-security:
+    needs: [test, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build image with a sentinel environment file
+        run: |
+          printf 'SENTINEL_SECRET=must-not-enter-image\n' > .env
+          docker build --file docker/Dockerfile --tag itam-bot:test .
+      - name: Verify environment file is absent from image
+        run: |
+          docker run --rm --entrypoint sh itam-bot:test \
+            -c 'test ! -e /code/.env'

@@ -1,0 +1,20 @@
+[Unit]
+Description=Collect ITAM container, worker, queue and backup health
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/itam-server-health
+TimeoutStartSec=90
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=256M
+UMask=0022
+RuntimeDirectory=itam-health
+RuntimeDirectoryPreserve=yes
+StateDirectory=itam-health
+ProtectSystem=strict
+ReadWritePaths=/run/itam-health /var/lib/itam-health
+PrivateTmp=yes
+

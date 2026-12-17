@@ -1,38 +1,51 @@
-# ITAM Telegram Бот
+# ITAM Community Platform
 
-Многофункциональный Telegram бот для управления коворкинг-пространствами, клубами и профилями пользователей. Бот поддерживает несколько языков и включает функции управления коворкинг-пространствами, клубной деятельностью и административными задачами.
+Единый продукт ITAM: Telegram-бот, Mini App, административная панель и durable
+worker. Платформа показывает афишу, напоминает о планах, принимает заявки на
+лимитированные события, подтверждает посещение динамическим QR, начисляет баллы,
+ведёт курсы и базу знаний.
+
+Архитектура описана в
+[community-platform-architecture](docs/community-platform-architecture.md),
+безопасность — в
+[community-platform-security-privacy](docs/community-platform-security-privacy.md),
+запуск — в [community-platform-operations](docs/community-platform-operations.md).
+Полный продуктовый backlog находится в
+[community-platform-backlog](docs/community-platform-backlog.md), а результат
+первой production-выкладки — в
+[community-platform-deployment-2026-08-07](docs/community-platform-deployment-2026-08-07.md).
 
 ## Возможности
 
-- **Многоязычная поддержка**: Поддержка нескольких языков с интеграцией i18n
-- **Управление коворкинг-пространством**: 
-  - Бронирование и управление коворкинг-пространствами
-  - Управление расписанием
-- **Управление клубом**:
-  - Клубные мероприятия и события
-  - Управление участниками
-- **Профили пользователей**:
-  - Регистрация и управление профилями пользователей
-  - Система административных привилегий
-- **Рассылка**: Возможность отправки сообщений нескольким пользователям
-- **Планировщик задач**: Автоматическое планирование задач с использованием APScheduler
+- открытые события без обязательной регистрации и отдельные limited events;
+- индивидуальные/командные заявки, capacity и waitlist;
+- регулярные курсы, подписки, переносы и отмены;
+- динамический self-check QR и ручная отметка из базы бота;
+- append-only points ledger, бонусы, reversal и opt-in рейтинги;
+- база знаний клубов, курсов, возможностей и переходы на `info.itatmisis.ru`;
+- единая адаптивная админка событий, чекина, заявок, контента, аналитики и
+  рассылок;
+- scoped RBAC, admin audit, rate limiting и HMAC Telegram auth;
+- существующий коворкинг, i18n и fallback-интерфейс бота.
 
 ## Стек
 
-- Python 3.x
-- aiogram (Фреймворк для Telegram ботов)
-- PostgreSQL (База данных)
-- APScheduler (Планировщик задач)
-- i18n (Интернационализация)
+- Python 3.12, aiogram, FastAPI, asyncpg;
+- React 19, TypeScript, Vite;
+- PostgreSQL 15, Redis 7;
+- PostgreSQL job/outbox queue, Docker Compose, Nginx.
 
 ## Структура проекта
 
 ```
 ├── src/
 │   ├── bot/           # Основной функционал бота
+│   ├── community/     # доменные модели и application services
 │   ├── controllers/   # Контроллеры бизнес-логики
 │   ├── repositories/  # репозитории базы данных
+│   ├── web/           # FastAPI и API routes
 │   └── utils/         # Всспомогательные функции
+├── frontend/          # Telegram Mini App + admin UI
 ├── translations/     # файлы локализации
 ├── docker/           # конфигурация Docker
 ├── postgres/         # скрипты базы данных
@@ -41,62 +54,42 @@
 
 ## Развертывание у себя
 
-1. Клонируйте репозиторий
-2. Создайте виртуальное окружение:
+1. Создайте виртуальное окружение:
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # Для Unix/macOS
-   .\venv\Scripts\activate  # Для Windows
+   python3.12 -m venv .venv
+   source .venv/bin/activate
    ```
 
-3. Установите зависимости:
+2. Установите зависимости:
    ```bash
    pip install -r requirements/dev.txt
    ```
 
-4. Создайте файл `.env` на основе `.env.template`:
+3. Скопируйте `.env.template` в `.env`, заполните секреты и
+   `COMMUNITY_OWNER_IDS`.
+4. Установите frontend-зависимости: `cd frontend && npm ci`.
+5. Запустите `make dev-db`, `make migrate`, `make dev-build`.
+6. Проверьте `make test` и `make frontend-build`.
 
-```
-BOT_TOKEN='ваш_токен_бота'            # Токен Telegram-бота (взять у @BotFather)
-BOT_NAME='имя_вашего_бота'            # Имя бота (без @)
-POSTGRES_USER='пользователь_базы_данных'  # Например, 'postgres'
-POSTGRES_PASSWORD='пароль_базы_данных'    # Пароль у пользователя
-POSTGRES_DB='имя_базы_данных'         # Например, 'mybotdb'
-POSTGRES_HOST='хост_базы_данных'      # Обычно 'localhost' или '127.0.0.1'
-REDIS_HOST='хост_редис'               # Обычно 'localhost' или '127.0.0.1'
-SECRET='ваш_секретный_ключ'           # Cложная строка (Пример: '123qwe@$#@4_2')
-```
+Для demo data выполните `make seed-demo`; скрипт отказывается работать при
+`APP_ENVIRONMENT=production`.
 
-5. Установите PostgreSQL 15 (подробнее про базу см. postgres/readme.md)
-6. Создайте базу данных:
-   ```bash
-   createdb your_db_name
-   ```
-7. Примените скрипт создания таблиц:
-   ```bash
-   psql -d your_db_name -f postgres/create_tables.sql
-   ```
-8. Не забудьте установить пароль для пользователя
-9. Надо поднять Redis
-```bash
-   sudo systemctl start redis
-```
-
-10. Запустите бота:
-   ```bash
-   make run
-   ```
-11. Вы великолепны🏆
-
-⚠️Внимательно с .env в .gitignore, чтобы вы не внесли чувствительные данные ⚠️ 
 ## Развертывание в Docker
 
-Для запуска бота с использованием Docker:
+Для запуска всего продукта через Docker:
 
 ```bash
 make dev-db
 make dev-build
 make dev-logs #для просмотра логов
+```
+
+Compose дождётся PostgreSQL/Redis, применит миграции, затем запустит bot, API и
+frontend. Отдельный запуск и проверка:
+
+```bash
+make migrate
+make migrate-check
 ```
 🎉
 ## Лицензия
@@ -105,4 +98,4 @@ make dev-logs #для просмотра логов
 
 ## 💬 Связь
 
-Если обнаружили ошибку или есть вопросы — пишите в телеграме @derebasik 
+Если обнаружили ошибку или есть вопросы — пишите в телеграме @derebasik

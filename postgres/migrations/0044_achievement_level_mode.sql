@@ -1,0 +1,2 @@
+ALTER TABLE achievement_definitions
+    ADD COLUMN IF NOT EXISTS has_levels BOOLEAN NOT NULL DEFAULT TRUE;

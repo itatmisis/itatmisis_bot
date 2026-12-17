@@ -1,0 +1,17 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "itam-telegram-api-proxy",
+  "account_id": "caab4dcd86a03d2ba93c106492277d53",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-09-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "ALLOWED_IP": "185.207.64.215" },
+  "secrets": { "required": ["BOT_TOKEN", "PROXY_SECRET"] },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}

@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+backup_root="/var/backups/server-apps"
+stamp="$(date -u +%Y-%m-%dT%H%M%SZ)"
+work_dir="${backup_root}/.incomplete-${stamp}"
+final_dir="${backup_root}/${stamp}"
+
+cleanup_incomplete() {
+  if [[ -d "$work_dir" ]]; then
+    rm -rf -- "$work_dir"
+  fi
+}
+trap cleanup_incomplete ERR INT TERM
+
+install -d -m 700 "$backup_root"
+install -d -m 700 \
+  "$work_dir/postgres" \
+  "$work_dir/redis" \
+  "$work_dir/sqlite" \
+  "$work_dir/files" \
+  "$work_dir/config" \
+  "$work_dir/metadata"
+
+postgres_containers=(
+  teamfinder-prod-postgres-1
+  teamfinder-dev-postgres-1
+  shlink-itam-db-1
+  itam-prod-bot-postgres-1
+  itam-postgres
+)
+
+for container in "${postgres_containers[@]}"; do
+  docker inspect "$container" >/dev/null
+  docker exec "$container" sh -lc \
+    'export PGPASSWORD="${POSTGRES_PASSWORD:-}"; pg_dumpall -U "${POSTGRES_USER:-postgres}"' |
+    gzip -1 >"$work_dir/postgres/${container}.sql.gz"
+  test -s "$work_dir/postgres/${container}.sql.gz"
+done
+
+redis_containers=(
+  itam-redis
+  itam-prod-bot-redis-1
+)
+
+for container in "${redis_containers[@]}"; do
+  # Use Redis' writable data volume. Docker's archive API may not expose files
+  # created in a container tmpfs, which makes `docker cp` fail even after a
+  # successful redis-cli transfer.
+  container_tmp="/data/.server-backup-${stamp}.rdb"
+  docker exec "$container" sh -c '
+    if [ -n "${REDIS_PASSWORD:-}" ]; then
+      exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" --rdb "$1"
+    fi
+    exec redis-cli --rdb "$1"
+  ' sh "$container_tmp" >/dev/null
+  docker cp "${container}:${container_tmp}" "$work_dir/redis/${container}.rdb" >/dev/null
+  docker exec "$container" rm -f -- "$container_tmp"
+  gzip -1 "$work_dir/redis/${container}.rdb"
+done
+
+python3 - \
+  /opt/projects/nocodb/data/noco.db \
+  "$work_dir/sqlite/nocodb.sqlite" \
+  /opt/projects/uptime-kuma/data/kuma.db \
+  "$work_dir/sqlite/uptime-kuma.sqlite" <<'PY'
+import sqlite3
+import sys
+
+pairs = zip(sys.argv[1::2], sys.argv[2::2])
+for source_path, destination_path in pairs:
+    source = sqlite3.connect(
+        f"file:{source_path}?mode=ro",
+        uri=True,
+        timeout=60,
+    )
+    destination = sqlite3.connect(destination_path)
+    try:
+        source.backup(destination)
+        result = destination.execute("PRAGMA integrity_check").fetchone()
+        if not result or result[0] != "ok":
+            raise RuntimeError(
+                f"SQLite integrity check failed for {source_path}: {result}"
+            )
+    finally:
+        destination.close()
+        source.close()
+PY
+
+gzip -1 "$work_dir/sqlite/nocodb.sqlite"
+gzip -1 "$work_dir/sqlite/uptime-kuma.sqlite"
+
+tar -C /var/lib/docker/volumes/itatmisis-new_uploads_data/_data \
+  -czf "$work_dir/files/itatmisis-uploads.tar.gz" .
+
+tar -C /var/lib \
+  -czf "$work_dir/files/pdf-reader-admin.tar.gz" pdf-reader-admin
+
+# Uploaded diplomas and generated orders share a private API/bot volume.
+if docker volume inspect itam-prod-bot_academic-credit >/dev/null 2>&1; then
+  credit_volume_path="$(docker volume inspect --format '{{.Mountpoint}}' itam-prod-bot_academic-credit)"
+  tar -C "$credit_volume_path" \
+    -czf "$work_dir/files/itam-academic-credit.tar.gz" .
+fi
+
+config_list="$work_dir/config/files.list"
+{
+  for path in \
+    /usr/local/sbin/server-backup \
+    /usr/local/sbin/post-reboot-check \
+    /root/SERVER.md
+  do
+    if [[ -f "$path" ]]; then
+      printf '%s\0' "$path"
+    fi
+  done
+  find \
+    /etc/nginx \
+    /etc/letsencrypt \
+    /etc/systemd/system \
+    /etc/ssh \
+    /etc/fail2ban \
+    /etc/docker \
+    -xdev -type f -print0 2>/dev/null || true
+  find \
+    /opt/projects \
+    /home/onixx \
+    /root/misis-welcome-bot \
+    /home/teamfinder/gitlab-runner/config \
+    -xdev -type f \
+    \( \
+      -name '.env' -o \
+      -name '.env.*' -o \
+      -name 'docker-compose.yml' -o \
+      -name 'docker-compose.yaml' -o \
+      -name 'docker-compose-*.yml' -o \
+      -name 'docker-compose-*.yaml' -o \
+      -name 'compose.yml' -o \
+      -name 'compose.yaml' -o \
+      -name 'config.toml' \
+    \) \
+    -print0 2>/dev/null || true
+} >"$config_list"
+
+tar --null --files-from="$config_list" \
+  -czf "$work_dir/config/server-config.tar.gz"
+rm -f "$config_list"
+
+docker ps -a --format \
+  'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' \
+  >"$work_dir/metadata/docker-containers.txt"
+docker compose ls >"$work_dir/metadata/docker-compose-projects.txt"
+systemctl list-unit-files --type=service --no-pager \
+  >"$work_dir/metadata/systemd-services.txt"
+dpkg-query -W -f='${binary:Package}\t${Version}\n' \
+  >"$work_dir/metadata/packages.txt"
+
+chmod -R go-rwx "$work_dir"
+
+(
+  cd "$work_dir"
+  find . -type f ! -name SHA256SUMS -print0 |
+    sort -z |
+    xargs -0 sha256sum >SHA256SUMS
+)
+
+mv "$work_dir" "$final_dir"
+trap - ERR INT TERM
+
+find "$backup_root" \
+  -mindepth 1 \
+  -maxdepth 1 \
+  -type d \
+  -name '20??-??-??T??????Z' \
+  -mtime +7 \
+  -exec rm -rf -- {} +
+
+find "$backup_root" \
+  -mindepth 1 \
+  -maxdepth 1 \
+  -type d \
+  -name '.incomplete-*' \
+  -mtime +1 \
+  -exec rm -rf -- {} +
+
+du -sh "$final_dir"

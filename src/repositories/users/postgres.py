@@ -1,27 +1,27 @@
-import psycopg2
-import typing as tp
-from datetime import datetime, timezone, timedelta
+from __future__ import annotations
 
-import psycopg2.sql
+from datetime import datetime
+
+import asyncpg
+
 from .base import UserRepositoryBase
-from .models import TelegramUser, UserProfile, AdminRights
+from .models import AdminRights, TelegramUser, UserProfile
+from repositories.subscriptions import SUBSCRIPTION_COLUMNS
+from community.consents import PERSONAL_DATA_CONSENT_VERSION
 
 
 class UserRepositoryPostgres(UserRepositoryBase):
-    def __init__(self, connection: psycopg2.extensions.connection) -> None:
-        self.conn = connection
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self.pool = pool
 
-    def get_user(
+    async def get_user(
         self, tg_id: int, include_profile: bool = False
     ) -> TelegramUser | None:
-        cur = self.conn.cursor()
-        # get admin rights if user is admin
-        admin_rights = AdminRights(right_model={})
-        #  select user data if include_profile is True select profile data too
-        if include_profile:
-            cur.execute(
-                """
-                    select
+        async with self.pool.acquire() as connection:
+            if include_profile:
+                row = await connection.fetchrow(
+                    """
+                    SELECT
                         tg.id,
                         tg.first_name,
                         tg.last_name,
@@ -29,6 +29,7 @@ class UserRepositoryPostgres(UserRepositoryBase):
                         tg.is_premium,
                         tg.language_code,
                         tg.is_admin,
+                        pr.public_name,
                         pr.fio,
                         pr.email,
                         pr.educational_group,
@@ -37,65 +38,18 @@ class UserRepositoryPostgres(UserRepositoryBase):
                         pr.external_links,
                         pr.skills,
                         pr.mentor,
-                        pr.company
-                    from telegram_users as tg
-                    left join profiles as pr on tg.id = pr.user_id
-                    where tg.id = %s;
-                """,
-                (tg_id,),
-            )
-            result = cur.fetchone()
-            if result is None:
-                return None
-            (
-                tg_id,
-                first_name,
-                last_name,
-                username,
-                is_premium,
-                language_code,
-                is_admin,
-                fio,
-                email,
-                educational_group,
-                portfolio_link,
-                majors,
-                external_links,
-                skills,
-                mentor_status,
-                company,
-            ) = result
-            # get admin rights
-            if is_admin:
-                admin_rights = self.get_user_admin_rights(tg_id)
-            cur.close()
-            return TelegramUser(
-                tg_id=tg_id,
-                first_name=first_name,
-                last_name=last_name,
-                username=username,
-                is_premium=is_premium,
-                language_code=language_code,
-                is_admin=is_admin if is_admin else False,
-                profile=UserProfile(
-                    fio=fio,
-                    email=email,
-                    educational_group=educational_group,
-                    portfolio_link=portfolio_link,
-                    majors=majors,
-                    external_links=external_links,
-                    skills=skills,
-                    mentor_status=mentor_status,
-                    company=company,
-                ),
-
-                admin_rights=admin_rights,
-            )
-        # select only user data
-        else:
-            cur.execute(
-                """
-                    select
+                        pr.company,
+                        pr.is_alumni
+                    FROM telegram_users AS tg
+                    LEFT JOIN profiles AS pr ON tg.id = pr.user_id
+                    WHERE tg.id = $1
+                    """,
+                    tg_id,
+                )
+            else:
+                row = await connection.fetchrow(
+                    """
+                    SELECT
                         id,
                         first_name,
                         last_name,
@@ -103,198 +57,164 @@ class UserRepositoryPostgres(UserRepositoryBase):
                         is_premium,
                         language_code,
                         is_admin
-                    from telegram_users
-                    where id = %s;
-                """,
-                (tg_id,),
+                    FROM telegram_users
+                    WHERE id = $1
+                    """,
+                    tg_id,
+                )
+
+            if row is None:
+                return None
+
+            admin_rights = AdminRights(right_model={})
+            if row["is_admin"]:
+                admin_rights = await self._get_user_admin_rights(connection, tg_id)
+
+            profile = UserProfile()
+            if include_profile:
+                profile = UserProfile(
+                    public_name=row["public_name"],
+                    fio=row["fio"],
+                    email=row["email"],
+                    educational_group=row["educational_group"],
+                    portfolio_link=row["portfolio_link"],
+                    majors=row["majors"],
+                    external_links=row["external_links"],
+                    skills=row["skills"],
+                    mentor_status=row["mentor"],
+                    company=row["company"],
+                    is_alumni=bool(row["is_alumni"]),
+                )
+
+            return TelegramUser(
+                tg_id=row["id"],
+                first_name=row["first_name"],
+                last_name=row["last_name"],
+                username=row["username"],
+                is_premium=row["is_premium"],
+                language_code=row["language_code"],
+                is_admin=bool(row["is_admin"]),
+                profile=profile,
+                admin_rights=admin_rights,
             )
-        result = cur.fetchone()
-        if result is None:
-            return None
-        (
+
+    async def _get_user_admin_rights(
+        self, connection: asyncpg.Connection, tg_id: int
+    ) -> AdminRights:
+        rows = await connection.fetch(
+            """
+            SELECT ar.name AS admin_right, ar.id AS right_id
+            FROM admin_rights_users AS uar
+            JOIN admin_rights AS ar ON uar.right_id = ar.id
+            WHERE uar.user_id = $1
+            """,
             tg_id,
-            first_name,
-            last_name,
-            username,
-            is_premium,
-            language_code,
-            is_admin,
-        ) = result
-        if is_admin:
-            admin_rights = self.get_user_admin_rights(tg_id)
-        cur.close()
+        )
+        return AdminRights(
+            right_model={row["right_id"]: row["admin_right"] for row in rows}
+        )
+
+    async def get_user_admin_rights(self, tg_id: int) -> AdminRights:
+        async with self.pool.acquire() as connection:
+            return await self._get_user_admin_rights(connection, tg_id)
+
+    async def get_users(self, limit: int = 10, offset: int = 0) -> list[TelegramUser]:
+        rows = await self.pool.fetch(
+            """
+            SELECT
+                tg.id,
+                tg.first_name,
+                tg.last_name,
+                tg.username,
+                tg.is_premium,
+                tg.language_code,
+                tg.is_admin,
+                pr.public_name,
+                pr.fio,
+                pr.email,
+                pr.educational_group,
+                pr.portfolio_link,
+                pr.majors,
+                pr.external_links,
+                pr.skills,
+                pr.mentor,
+                pr.company,
+                pr.is_alumni
+            FROM telegram_users AS tg
+            LEFT JOIN profiles AS pr ON tg.id = pr.user_id
+            ORDER BY tg.id
+            LIMIT $1 OFFSET $2
+            """,
+            limit,
+            offset,
+        )
+        return [self._user_with_profile(row) for row in rows]
+
+    async def get_users_after_timestamp(
+        self, timestamp_bound: datetime
+    ) -> list[TelegramUser]:
+        if timestamp_bound.tzinfo is None:
+            timestamp_bound = timestamp_bound.astimezone()
+        rows = await self.pool.fetch(
+            """
+            SELECT
+                tg.id,
+                tg.first_name,
+                tg.last_name,
+                tg.username,
+                tg.is_premium,
+                tg.language_code,
+                tg.is_admin,
+                tg.timestamp,
+                pr.public_name,
+                pr.fio,
+                pr.email,
+                pr.educational_group,
+                pr.portfolio_link,
+                pr.majors,
+                pr.external_links,
+                pr.skills,
+                pr.mentor,
+                pr.company,
+                pr.is_alumni
+            FROM telegram_users AS tg
+            LEFT JOIN profiles AS pr ON tg.id = pr.user_id
+            WHERE tg.timestamp > $1
+            ORDER BY tg.timestamp
+            """,
+            timestamp_bound,
+        )
+        return [self._user_with_profile(row, include_timestamp=True) for row in rows]
+
+    @staticmethod
+    def _user_with_profile(
+        row: asyncpg.Record, include_timestamp: bool = False
+    ) -> TelegramUser:
         return TelegramUser(
-            tg_id=tg_id,
-            first_name=first_name,
-            last_name=last_name,
-            username=username,
-            is_premium=is_premium,
-            language_code=language_code,
-            is_admin=is_admin,
-            admin_rights=admin_rights,
+            tg_id=row["id"],
+            first_name=row["first_name"],
+            last_name=row["last_name"],
+            username=row["username"],
+            is_premium=row["is_premium"],
+            language_code=row["language_code"],
+            is_admin=bool(row["is_admin"]),
+            timestamp=row["timestamp"] if include_timestamp else None,
+            profile=UserProfile(
+                public_name=row["public_name"],
+                fio=row["fio"],
+                email=row["email"],
+                educational_group=row["educational_group"],
+                portfolio_link=row["portfolio_link"],
+                majors=row["majors"],
+                external_links=row["external_links"],
+                skills=row["skills"],
+                mentor_status=row["mentor"],
+                company=row["company"],
+                is_alumni=bool(row["is_alumni"]),
+            ),
         )
 
-    def get_user_admin_rights(self, tg_id: int) -> AdminRights:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-            SELECT ar.name AS admin_rights, ar.id as right_id
-            FROM telegram_users u
-            JOIN admin_rights_users uar ON u.id = uar.user_id
-            JOIN admin_rights ar ON uar.right_id = ar.id
-            WHERE u.id = %s;
-            """,
-            (tg_id,),
-        )
-        result = cur.fetchall()
-        cur.close()
-        if not result:
-            return AdminRights(right_model={})
-        return AdminRights(right_model={row[1]: row[0] for row in result})
-
-    def get_users(self, limit: int = 10, offset: int = 0) -> list[TelegramUser]:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                select
-                    tg.id,
-                    tg.first_name,
-                    tg.last_name,
-                    tg.username,
-                    tg.is_premium,
-                    tg.language_code,
-                    tg.is_admin,
-                    pr.fio,
-                    pr.email,
-                    pr.educational_group,
-                    pr.portfolio_link,
-                    pr.majors,
-                    pr.external_links,
-                    pr.skills,
-                    pr.mentor,
-                    pr.company
-                from telegram_users as tg
-                left join profiles as pr on tg.id = pr.user_id
-                limit %s offset %s;
-            """,
-            (limit, offset),
-        )
-        result = cur.fetchall()
-        cur.close()
-        return [
-            TelegramUser(
-                tg_id=tg_id,
-                first_name=first_name,
-                last_name=last_name,
-                username=username,
-                is_premium=is_premium,
-                language_code=language_code,
-                is_admin=is_admin if is_admin else False,
-                profile=UserProfile(
-                    fio=fio,
-                    email=email,
-                    educational_group=educational_group,
-                    portfolio_link=portfolio_link,
-                    majors=majors,
-                    external_links=external_links,
-                    skills=skills,
-                    mentor_status=mentor_status,
-                    company=company,
-                ),
-            )
-            for (
-                tg_id,
-                first_name,
-                last_name,
-                username,
-                is_premium,
-                language_code,
-                is_admin,
-                fio,
-                email,
-                educational_group,
-                portfolio_link,
-                majors,
-                external_links,
-                skills,
-                mentor_status,
-                company,
-            ) in result
-        ]
-
-    def get_users_after_timestamp(self, timestamp_bound: datetime) -> list[TelegramUser]:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                select
-                    tg.id,
-                    tg.first_name,
-                    tg.last_name,
-                    tg.username,
-                    tg.is_premium,
-                    tg.language_code,
-                    tg.is_admin,
-                    tg.timestamp,
-                    pr.fio,
-                    pr.email,
-                    pr.educational_group,
-                    pr.portfolio_link,
-                    pr.majors,
-                    pr.external_links,
-                    pr.skills,
-                    pr.mentor,
-                    pr.company
-                from telegram_users as tg
-                left join profiles as pr on tg.id = pr.user_id
-                where tg.timestamp > %s;
-            """, (timestamp_bound,),
-        )
-        result = cur.fetchall()
-        cur.close()
-        return [
-            TelegramUser(
-                tg_id=tg_id,
-                first_name=first_name,
-                last_name=last_name,
-                username=username,
-                is_premium=is_premium,
-                language_code=language_code,
-                is_admin=is_admin if is_admin else False,
-                timestamp=timestamp,
-                profile=UserProfile(
-                    fio=fio,
-                    email=email,
-                    educational_group=educational_group,
-                    portfolio_link=portfolio_link,
-                    majors=majors,
-                    external_links=external_links,
-                    skills=skills,
-                    mentor_status=mentor_status,
-                    company=company,
-                ),
-            )
-            for (
-                tg_id,
-                first_name,
-                last_name,
-                username,
-                is_premium,
-                language_code,
-                is_admin,
-                timestamp,
-                fio,
-                email,
-                educational_group,
-                portfolio_link,
-                majors,
-                external_links,
-                skills,
-                mentor_status,
-                company,
-            ) in result
-        ]
-
-    def save_user(
+    async def save_user(
         self,
         tg_id: int,
         first_name: str,
@@ -303,157 +223,171 @@ class UserRepositoryPostgres(UserRepositoryBase):
         is_premium: bool = False,
         language_code: str = "ru",
     ) -> None:
-        """
-        replace old user data with new one if user already exists other wise create new user
-        """
-        cur = self.conn.cursor()
-        # check if user has record in db if not create new one
-        cur.execute(
-            """
-                select id
-                from telegram_users
-                where id = %s;
-            """,
-            (tg_id,),
-        )
-        result = cur.fetchone()
-        if result is None:
-            cur.execute(
-                """
-                    insert into telegram_users (
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    """
+                    INSERT INTO telegram_users (
                         id,
                         first_name,
                         last_name,
                         username,
                         is_premium,
-                        language_code,
-                        timestamp
-                    ) values (%s, %s, %s, %s, %s, %s, %s);
-                """,
-                (tg_id, first_name, last_name, username, is_premium, language_code, datetime.now()),
-            )
-            cur.execute(
-                """
-                    insert into subscriptions (id) values (%s);
-                """,
-                (tg_id,),
-            )
-        else:
-            # update user data
-            cur.execute(
-                """
-                    update telegram_users
-                    set first_name = %s,
-                        last_name = %s,
-                        username = %s,
-                        is_premium = %s,
-                        language_code = %s
-                    where id = %s;
-                """,
-                (first_name, last_name, username, is_premium, language_code, tg_id),
-            )
-        self.conn.commit()
-        cur.close()
-
-    def is_admin(self, tg_id: int) -> bool:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                select is_admin
-                from telegram_users
-                where id = %s;
-            """,
-            (tg_id,),
-        )
-        result = cur.fetchone()
-        if result is None:
-            return False
-        is_admin = result[0]
-        cur.close()
-        return is_admin
-
-    def get_admins(self) -> list[int]:
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                select id
-                from telegram_users
-                where is_admin = true;
-            """
-        )
-        result = cur.fetchall()
-        cur.close()
-        return [row[0] for row in result]
-
-    def create_invite_code(self, code: str, admin_id: int, rights_ids: list) -> None:
-        # insert into admin_invite_codes(code, admin_id) values ('testcode', 499114263);
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-                    insert into admin_invite_codes(admin_id, code, rights_ids) values (%s, %s, %s)
+                        language_code
+                    ) VALUES ($1, $2, $3, $4, $5, $6)
+                    ON CONFLICT (id) DO UPDATE SET
+                        first_name = EXCLUDED.first_name,
+                        last_name = EXCLUDED.last_name,
+                        username = EXCLUDED.username,
+                        is_premium = EXCLUDED.is_premium,
+                        language_code = EXCLUDED.language_code
                     """,
-            (admin_id, code, rights_ids),
-        )
-
-        self.conn.commit()
-        cur.close()
-
-    def use_invite_code(self, code: str, user_id: int) -> int:
-        # update  admin_invite_codes set user_id=297150550, activated_at=CURRENT_TIMESTAMP where code = 'testcode';
-        # update telegram_users  set is_admin = true where id =  297150550;
-        cur = self.conn.cursor()
-        cur.execute(
-            """
-            select id, admin_id, user_id, rights_ids, created_at, activated_at from admin_invite_codes where code = %s;
-            """,
-            (code,),
-        )
-        result = cur.fetchone()
-
-        if result is None:
-            raise ValueError
-        code_id, admin_id, used_by, rights_ids, created_at, activated_at = result
-        if activated_at != None:
-            raise Exception(f"Code already activated by {used_by}")
-
-        cur.execute(
-            """
-                    update admin_invite_codes set user_id = %s, activated_at=CURRENT_TIMESTAMP where code = %s;
+                    tg_id,
+                    first_name,
+                    last_name,
+                    username,
+                    is_premium,
+                    language_code,
+                )
+                await connection.execute(
+                    """
+                    INSERT INTO subscriptions (id) VALUES ($1)
+                    ON CONFLICT (id) DO NOTHING
                     """,
-            (
-                user_id,
-                code,
-            ),
-        )
-        self.conn.commit()
-        cur.execute(
-            """
-                update telegram_users set is_admin = true where id = %s;
-            """,
-            (user_id,),
-        )
-        self.conn.commit()
-        # set user rights
-        for right_id in rights_ids:
-            cur.execute(
-                """
-                insert into admin_rights_users(user_id, right_id) values (%s, %s);
-                """,
-                (user_id, right_id),
-            )
-        self.conn.commit()
-        cur.execute(
-            """select admin_id from admin_invite_codes where code = %s;""", (code,)
-        )
-        result = cur.fetchone()
-        cur.close()
-        if result:
-            print("NO ADMIN")
-            return result[0]
-        # TODO: решить, что может пойти не так
-        return -1
+                    tg_id,
+                )
 
-    def save_profile_data(
+    async def is_admin(self, tg_id: int) -> bool:
+        value = await self.pool.fetchval(
+            "SELECT is_admin FROM telegram_users WHERE id = $1", tg_id
+        )
+        return bool(value)
+
+    async def get_admins(self) -> list[int]:
+        rows = await self.pool.fetch(
+            """
+            SELECT tg.id
+            FROM telegram_users AS tg
+            WHERE (
+                tg.is_admin = TRUE
+                OR EXISTS (
+                   SELECT 1
+                   FROM community_role_assignments AS assignment
+                   WHERE assignment.user_id = tg.id
+                )
+              )
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS consent
+                  WHERE consent.user_id = tg.id
+                    AND consent.consent_version = $1
+                    AND consent.revoked_at IS NULL
+              )
+            ORDER BY tg.id
+            """,
+            PERSONAL_DATA_CONSENT_VERSION,
+        )
+        return [row["id"] for row in rows]
+
+    async def create_invite_code(
+        self, code: str, admin_id: int, rights_ids: list[int]
+    ) -> None:
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                is_admin = await connection.fetchval(
+                    """
+                    SELECT is_admin
+                    FROM telegram_users
+                    WHERE id = $1
+                    FOR UPDATE
+                    """,
+                    admin_id,
+                )
+                if not is_admin:
+                    raise PermissionError("Invite creator is not an administrator")
+
+                allowed_rows = await connection.fetch(
+                    """
+                    SELECT right_id
+                    FROM admin_rights_users
+                    WHERE user_id = $1
+                    """,
+                    admin_id,
+                )
+                allowed_rights = {row["right_id"] for row in allowed_rows}
+                requested_rights = set(rights_ids)
+                if not requested_rights or not requested_rights <= allowed_rights:
+                    raise PermissionError(
+                        "Invite creator cannot delegate the requested rights"
+                    )
+
+                await connection.execute(
+                    """
+                    INSERT INTO admin_invite_codes (
+                        admin_id,
+                        code,
+                        rights_ids,
+                        expires_at
+                    )
+                    VALUES (
+                        $1,
+                        $2,
+                        $3,
+                        CURRENT_TIMESTAMP + INTERVAL '30 minutes'
+                    )
+                    """,
+                    admin_id,
+                    code,
+                    rights_ids,
+                )
+
+    async def use_invite_code(self, code: str, user_id: int) -> int:
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                invite = await connection.fetchrow(
+                    """
+                    SELECT
+                        admin_id,
+                        user_id,
+                        rights_ids,
+                        activated_at,
+                        expires_at <= CURRENT_TIMESTAMP AS expired
+                    FROM admin_invite_codes
+                    WHERE code = $1
+                    FOR UPDATE
+                    """,
+                    code,
+                )
+                if invite is None:
+                    raise ValueError("Invite code not found")
+                if invite["activated_at"] is not None:
+                    raise ValueError(f"Code already activated by {invite['user_id']}")
+                if invite["expired"]:
+                    raise ValueError("Invite code expired")
+
+                await connection.execute(
+                    """
+                    UPDATE admin_invite_codes
+                    SET user_id = $1, activated_at = CURRENT_TIMESTAMP
+                    WHERE code = $2
+                    """,
+                    user_id,
+                    code,
+                )
+                await connection.execute(
+                    "UPDATE telegram_users SET is_admin = TRUE WHERE id = $1",
+                    user_id,
+                )
+                await connection.executemany(
+                    """
+                    INSERT INTO admin_rights_users (user_id, right_id)
+                    VALUES ($1, $2)
+                    """,
+                    [(user_id, right_id) for right_id in invite["rights_ids"]],
+                )
+                return invite["admin_id"]
+
+    async def save_profile_data(
         self,
         tg_id: int,
         fio: str | None = None,
@@ -465,97 +399,141 @@ class UserRepositoryPostgres(UserRepositoryBase):
         skills: list[str] | None = None,
         mentor_status: bool = False,
         company: str | None = None,
+        is_alumni: bool = False,
+        public_name: str | None = None,
     ) -> None:
-        cur = self.conn.cursor()
-        cur.execute(
+        await self.pool.execute(
             """
-            select user_id
-            from profiles
-            where user_id = %s;
+            INSERT INTO profiles (
+                user_id,
+                fio,
+                email,
+                educational_group,
+                portfolio_link,
+                majors,
+                external_links,
+                skills,
+                mentor,
+                company,
+                is_alumni,
+                public_name
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (user_id) DO UPDATE SET
+                public_name = COALESCE(EXCLUDED.public_name, profiles.public_name),
+                fio = EXCLUDED.fio,
+                email = EXCLUDED.email,
+                educational_group = EXCLUDED.educational_group,
+                portfolio_link = EXCLUDED.portfolio_link,
+                majors = EXCLUDED.majors,
+                external_links = EXCLUDED.external_links,
+                skills = EXCLUDED.skills,
+                mentor = EXCLUDED.mentor,
+                company = EXCLUDED.company,
+                is_alumni = EXCLUDED.is_alumni
             """,
-            (tg_id,),
+            tg_id,
+            fio,
+            email,
+            educational_group,
+            portfolio_link,
+            majors,
+            external_links,
+            skills,
+            mentor_status,
+            company,
+            is_alumni,
+            public_name,
         )
-        result = cur.fetchone()
-        if result is None:
-            cur.execute(
-                """
-                insert into profiles (
-                    user_id,
-                    fio,
-                    email,
-                    educational_group,
-                    portfolio_link,
-                    majors,
-                    external_links,
-                    skills,
-                    mentor,
-                    company
-                ) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
-                """,
-                (
-                    tg_id,
-                    fio,
-                    email,
-                    educational_group,
-                    portfolio_link,
-                    majors,
-                    external_links,
-                    skills,
-                    mentor_status,
-                    company,
-                ),
-            )
-        else:
-            # update user data
-            cur.execute(
-                """
-                update profiles
-                set fio = %s,
-                    email = %s,
-                    educational_group = %s,
-                    portfolio_link = %s,
-                    majors = %s,
-                    external_links = %s,
-                    skills = %s,
-                    mentor = %s,
-                    company = %s
-                where user_id = %s;
-                """,
-                (
-                    fio,
-                    email,
-                    educational_group,
-                    portfolio_link,
-                    majors,
-                    external_links,
-                    skills,
-                    mentor_status,
-                    company,
-                    tg_id,
-                ),
-            )
-        self.conn.commit()
-        cur.close()
 
-    def get_broadcast_users(self, auditory: str) -> list[int]:
-        cur = self.conn.cursor()
+    async def get_broadcast_users(
+        self, auditory: str, *, include_alumni: bool = False
+    ) -> list[int]:
         if auditory == "all":
-            cur.execute(
+            rows = await self.pool.fetch(
                 """
-                select id
-                from subscriptions;
+                SELECT subscription.id
+                FROM subscriptions AS subscription
+                LEFT JOIN profiles AS profile ON profile.user_id = subscription.id
+                WHERE ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
+                  AND EXISTS (
+                      SELECT 1
+                      FROM personal_data_consents AS consent
+                      WHERE consent.user_id = subscription.id
+                        AND consent.consent_version = $2
+                        AND consent.revoked_at IS NULL
+                  )
+                """,
+                include_alumni,
+                PERSONAL_DATA_CONSENT_VERSION,
+            )
+        elif auditory == "coworking":
+            rows = await self.pool.fetch(
                 """
+                SELECT subscription.id
+                FROM subscriptions AS subscription
+                LEFT JOIN profiles AS profile ON profile.user_id = subscription.id
+                WHERE subscription.coworking = TRUE
+                  AND ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
+                  AND (
+                      EXISTS (
+                          SELECT 1
+                          FROM personal_data_consents AS consent
+                          WHERE consent.user_id = subscription.id
+                            AND consent.consent_version = $2
+                            AND consent.revoked_at IS NULL
+                      )
+                      OR NOT EXISTS (
+                          SELECT 1
+                          FROM personal_data_consents AS consent
+                          WHERE consent.user_id = subscription.id
+                            AND consent.consent_version = $2
+                      )
+                  )
+                """,
+                include_alumni,
+                PERSONAL_DATA_CONSENT_VERSION,
             )
         else:
-            cur.execute(
+            if auditory not in SUBSCRIPTION_COLUMNS:
+                raise ValueError(f"Unknown broadcast audience: {auditory}")
+            rows = await self.pool.fetch(
                 f"""
-                    select id
-                    from subscriptions
-                    where {auditory} = true;
-                """
+                SELECT subscription.id
+                FROM subscriptions AS subscription
+                LEFT JOIN profiles AS profile ON profile.user_id = subscription.id
+                WHERE subscription.{auditory} = TRUE
+                  AND ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
+                  AND EXISTS (
+                      SELECT 1
+                      FROM personal_data_consents AS consent
+                      WHERE consent.user_id = subscription.id
+                        AND consent.consent_version = $2
+                        AND consent.revoked_at IS NULL
+                  )
+                """,  # noqa: S608
+                include_alumni,
+                PERSONAL_DATA_CONSENT_VERSION,
             )
-        result = cur.fetchall()
-        cur.close()
-        return [row[0] for row in result]
+        return [row["id"] for row in rows]
 
-
+    async def filter_broadcast_users(self, user_ids: list[int]) -> list[int]:
+        candidates = sorted({user_id for user_id in user_ids if user_id > 0})
+        if not candidates:
+            return []
+        rows = await self.pool.fetch(
+            """
+            SELECT candidate.user_id
+            FROM unnest($1::bigint[]) AS candidate(user_id)
+            WHERE EXISTS (
+                SELECT 1
+                FROM personal_data_consents AS consent
+                WHERE consent.user_id = candidate.user_id
+                  AND consent.consent_version = $2
+                  AND consent.revoked_at IS NULL
+            )
+            ORDER BY candidate.user_id
+            """,
+            candidates,
+            PERSONAL_DATA_CONSENT_VERSION,
+        )
+        return [int(row["user_id"]) for row in rows]

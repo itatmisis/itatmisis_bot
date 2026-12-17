@@ -1,0 +1,10 @@
+[Unit]
+Description=Bound unused Docker build cache
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/itam-prune-build-cache
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=20min

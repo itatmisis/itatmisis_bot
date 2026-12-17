@@ -74,7 +74,7 @@ msgstr ""
 "<b>🏢 Меню клубов</b>\n"
 "\n"
 "Здесь ты можешь узнать подробнее про все наши клубы и подписаться на "
-"уведомления от них в этом боте!\n"
+"уведомления от них в этом боте!"
 
 #: src/bot/handlers/club.py:52
 msgid "club info {description} {link}"
@@ -121,7 +121,7 @@ msgstr ""
 "возможностью подписаться на уведомления\n"
 "\n"
 "<b>⚙️ Профиль —</b> меню управления вашими данными. Заполните свой "
-"профиль, чтобы получать максимум от возможностей ITAM\n"
+"профиль, чтобы получать максимум от возможностей ITAM"
 
 #: src/bot/handlers/common.py:90 src/bot/handlers/common.py:105
 msgid "Текст помощи на /help для главного меню"
@@ -247,7 +247,7 @@ msgstr ""
 "Директор ЦТКиО, Ефимов Даниил — <a "
 "href=\"t.me/Daniil_Y\">t.me/Daniil_Y</a>\n"
 "Менеджер ЦТКиО, Ковалева Мария — <a "
-"href=\"t.me/creamsoda0\">t.me/creamsoda0</a>\n"
+"href=\"t.me/creamsoda0\">t.me/creamsoda0</a>"
 
 #: src/bot/handlers/profile.py:75
 msgid ""

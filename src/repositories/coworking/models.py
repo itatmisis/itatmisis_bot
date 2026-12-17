@@ -22,11 +22,14 @@ class CoworkingStatus:
         время, когда был установлен статус
     """
 
-    OPEN = "open"
-    CLOSE = "close"
-    GAIN_CONTROL = "gain_control"
+    OPEN: tp.ClassVar[tp.Literal["open"]] = "open"
+    CLOSE: tp.ClassVar[tp.Literal["close"]] = "close"
+    GAIN_CONTROL: tp.ClassVar[tp.Literal["gain_control"]] = "gain_control"
 
     responsible_mention: str
     status: tp.Annotated[str, COWORKING_STATUS]
     duration: tp.Optional[int]
     time: dt.datetime
+    responsible_id: int | None = None
+    responsible_name: str | None = None
+    responsible_username: str | None = None

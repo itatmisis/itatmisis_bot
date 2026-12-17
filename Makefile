@@ -29,9 +29,17 @@ prod-logs:
 dev-db:
 	docker compose -f docker/docker-compose-dev.yaml up -d postgres redis
 
+.PHONY: migrate
+migrate:
+	docker compose -f docker/docker-compose-dev.yaml run --rm migrate
+
+.PHONY: migrate-check
+migrate-check:
+	docker compose -f docker/docker-compose-dev.yaml run --rm migrate python3 scripts/migrate.py --check
+
 .PHONY: dev-build
 dev-build:
-	docker compose -f docker/docker-compose-dev.yaml up -d --build bot
+	docker compose -f docker/docker-compose-dev.yaml up -d --build bot api frontend
 
 .PHONY: dev-logs
 dev-logs:
@@ -44,3 +52,16 @@ dev-down:
 .PHONY: run
 run:
 	python3 src/main.py
+
+.PHONY: test
+test:
+	python3 -m pytest -q tests
+
+.PHONY: frontend-build
+frontend-build:
+	cd frontend && npm run build
+
+.PHONY: seed-demo
+seed-demo:
+	docker compose -f docker/docker-compose-dev.yaml run --rm \
+		-e ITAM_ALLOW_DEMO_SEED=1 migrate python3 scripts/seed_community_demo.py
