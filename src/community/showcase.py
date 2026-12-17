@@ -207,6 +207,12 @@ class MentorshipProgramSettingsUpdate(BaseModel):
 
 
 class ShowcaseRepository(Protocol):
+    async def export_mentors(self, *, community_id: int) -> list[dict[str, object]]: ...
+
+    async def export_requests(self) -> list[dict[str, object]]: ...
+
+    async def export_mentorship_events(self) -> list[dict[str, object]]: ...
+
     async def list_mentors(
         self,
         *,

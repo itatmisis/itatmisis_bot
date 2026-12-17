@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal, cast
 from uuid import UUID
 
 import asyncpg
@@ -28,6 +29,8 @@ from community.attendance import (
 
 
 def _session(row: asyncpg.Record) -> AttendanceSession:
+    raw_status = row["status"]
+    status = {"scheduled": "open", "ready": "closed"}.get(raw_status, raw_status)
     return AttendanceSession(
         id=row["id"],
         occurrence_id=row["occurrence_id"],
@@ -35,7 +38,7 @@ def _session(row: asyncpg.Record) -> AttendanceSession:
         community_id=row["community_id"],
         campaign_id=row["campaign_id"],
         series_id=row["series_id"],
-        status={"scheduled": "open", "ready": "closed"}.get(row["status"], row["status"]),
+        status=cast(Literal["open", "closed"], status),
         challenge_version=row["challenge_version"],
         challenge_nonce=row["challenge_nonce"],
         opened_at=row["opened_at"],

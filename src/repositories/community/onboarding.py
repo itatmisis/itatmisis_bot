@@ -11,6 +11,7 @@ from community.onboarding import (
     OnboardingParticipant,
     OnboardingProgress,
     OnboardingStand,
+    OnboardingTaskId,
     OnboardingTaskProgress,
     PrepareOnboardingStands,
     PreparedOnboardingStands,
@@ -230,7 +231,7 @@ class PostgresOnboardingRepository:
             if required_stands != 1
             else "Познакомься с клубом"
         )
-        specifications = [
+        specifications: list[tuple[OnboardingTaskId, str, int, int]] = [
             (
                 "profile",
                 "Заполни профиль",

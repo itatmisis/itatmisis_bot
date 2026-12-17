@@ -407,7 +407,7 @@ class PostgresRegistrationConfirmations:
             )
             if row is None:
                 return None
-            recipients = []
+            recipients: list[int] = []
             whole_team = row["team_id"] is not None and row["applicant_id"] == user_id
             if answer == "declined":
                 if row["applicant_id"] == user_id:

@@ -41,6 +41,9 @@ async def login_prompt(message: Message, token: str):
 
 @router.callback_query(F.data.startswith("aclogin:"))
 async def login_confirm(callback: CallbackQuery, credit_service):
+    if callback.data is None:
+        await callback.answer("Ссылка для входа недействительна.", show_alert=True)
+        return
     try:
         await confirm_login(credit_service, callback.from_user.id, callback.data[8:])
     except CreditError as error:

@@ -9,7 +9,8 @@ from aiogram.types import CallbackQuery, Message
 
 from community.notifications import CommunityNotificationService
 from community.registration_confirmations import (
-    CALLBACK_PREFIX, CONFIRMATION_PREFIX, REMINDER_REQUEST_ID, REQUEST_ID, day_reminder_id,
+    CALLBACK_PREFIX, CONFIRMATION_PREFIX, REMINDER_REQUEST_ID, REQUEST_ID,
+    ConfirmationAnswer, day_reminder_id,
 )
 from repositories.community.registration_confirmations import PostgresRegistrationConfirmations
 
@@ -42,7 +43,7 @@ async def answer_registration_confirmation(
     else:
         await callback.answer("Запрос недоступен.", show_alert=True)
         return
-    answer = "confirmed" if parts[2] == "yes" else "declined"
+    answer: ConfirmationAnswer = "confirmed" if parts[2] == "yes" else "declined"
     if not reminder and await registration_confirmations.is_test_delivery(broadcast_id, user_id):
         message = (
             "Тест: участие подтверждено. В реальной рассылке место сохранится."

@@ -391,7 +391,8 @@ def create_app(
             await redis_client.aclose()
             await readiness_redis.aclose()
             if owns_pool:
-                await readiness_pool.close()
+                if readiness_pool is not None:
+                    await readiness_pool.close()
                 await pg_pool.close()
             log.info(
                 "api_lifespan service=api release=%s stage=shutdown outcome=ok",

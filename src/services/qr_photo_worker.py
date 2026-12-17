@@ -48,6 +48,7 @@ def main() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
+    result: dict[str, list[str] | str]
     try:
         result = {"codes": decode_photo(sys.stdin.buffer.read(MAX_PHOTO_BYTES + 1))}
     except (ImportError, OSError) as error:

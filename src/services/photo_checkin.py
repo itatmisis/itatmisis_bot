@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Buffer
 from pathlib import Path
 
 from aiogram import Bot
@@ -21,8 +22,8 @@ class PhotoCheckinError(ValueError):
 
 
 class LimitedPhotoBuffer(io.BytesIO):
-    def write(self, data: bytes) -> int:
-        if self.tell() + len(data) > MAX_PHOTO_BYTES:
+    def write(self, data: Buffer, /) -> int:
+        if self.tell() + memoryview(data).nbytes > MAX_PHOTO_BYTES:
             raise PhotoCheckinError("too_large")
         return super().write(data)
 

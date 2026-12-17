@@ -8,6 +8,7 @@ import re
 import unicodedata
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -310,7 +311,7 @@ def order_docx(snapshot: dict) -> bytes:
     doc = Document(
         io.BytesIO(base64.b64decode(snapshot["template_base64"]))
         if snapshot.get("template_base64")
-        else template
+        else str(template)
     )
     config = snapshot["campaign"]["config"]
     substitutions = {
@@ -346,7 +347,7 @@ def order_docx(snapshot: dict) -> bytes:
                 run.font.name = "Times New Roman"
                 run.font.size = Pt(14)
         records = [r for r in snapshot["records"] if r["appendix"] == number]
-        groups = {}
+        groups: dict[str, list[dict[str, Any]]] = {}
         for r in records:
             course = r["data"]["course"]
             condition = (

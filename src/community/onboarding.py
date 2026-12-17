@@ -9,8 +9,11 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 OnboardingStatus = Literal["draft", "active", "finished", "archived"]
 
 
+OnboardingTaskId = Literal["profile", "club_subscription", "article_views", "event_plans", "stand_checkins"]
+
+
 class OnboardingTaskProgress(BaseModel):
-    id: Literal["profile", "club_subscription", "article_views", "event_plans", "stand_checkins"]
+    id: OnboardingTaskId
     title: str
     current: int
     required: int

@@ -698,15 +698,15 @@ class AttendanceService:
         )
         if resolved is None:
             raise AttendanceNotFound("display link not found or revoked")
-        record, title, starts_at, ends_at, place_name, session = resolved
-        challenge = self.signer.issue(session) if session is not None else None
+        record, title, starts_at, ends_at, place_name, linked_session = resolved
+        challenge = self.signer.issue(linked_session) if linked_session is not None else None
         return AttendanceDisplaySnapshot(
             occurrence_id=record.occurrence_id,
             event_title=title,
             starts_at=starts_at,
             ends_at=ends_at,
             place_name=place_name,
-            checkin_open=session is not None,
+            checkin_open=linked_session is not None,
             challenge=challenge,
         )
 

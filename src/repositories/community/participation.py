@@ -16,7 +16,8 @@ from community.participation import (
 
 def _application(row: asyncpg.Record) -> Application:
     values = dict(row)
-    for key, fallback in (("form_answers", {}), ("form_snapshot", [])):
+    fallbacks: dict[str, object] = {"form_answers": {}, "form_snapshot": []}
+    for key, fallback in fallbacks.items():
         value = values.get(key, fallback)
         values[key] = json.loads(value) if isinstance(value, str) else value
     first_name = values.pop("user_first_name", None)

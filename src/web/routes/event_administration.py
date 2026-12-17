@@ -115,13 +115,15 @@ async def send_registration_confirmation(
     except ParticipationError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if queued:
+        latest = result.latest
+        assert latest is not None
         await audit.record(
             actor_id=user.id,
             action="event.registration_confirmation_requested",
             entity_type="event",
             entity_id=str(event_id),
             details={"broadcast_id": confirmation_broadcast_id(payload.request_id),
-                     "recipient_count": result.latest.recipient_count},
+                     "recipient_count": latest.recipient_count},
         )
     return result
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 from io import BytesIO
+from typing import overload
 from zoneinfo import ZoneInfo
 
 from fastapi import Response
@@ -63,6 +64,14 @@ def _excel_text(value: object | None) -> str:
     ):
         return "'" + text
     return text
+
+
+@overload
+def _excel_datetime(value: datetime) -> datetime: ...
+
+
+@overload
+def _excel_datetime(value: None) -> None: ...
 
 
 def _excel_datetime(value: datetime | None) -> datetime | None:
@@ -190,8 +199,8 @@ def event_report_export(
         ("Баллы за участие", event.base_points),
         ("Лимит ручных баллов", event.bonus_points_limit),
     ]
-    for row in summary_rows:
-        summary.append(row)
+    for summary_row in summary_rows:
+        summary.append(summary_row)
     summary["D5"] = "Дата и время (МСК)"
     summary["E5"] = "Площадка"
     summary["F5"] = "Статус"
@@ -411,12 +420,12 @@ def event_report_export(
         ]
     )
     for record in attendance:
-        occurrence = occurrence_by_id.get(record.occurrence_id)
+        record_occurrence = occurrence_by_id.get(record.occurrence_id)
         attendance_sheet.append(
             [
                 record.id,
-                _excel_datetime(occurrence.starts_at) if occurrence else None,
-                _excel_text(occurrence.place_name if occurrence else ""),
+                _excel_datetime(record_occurrence.starts_at) if record_occurrence else None,
+                _excel_text(record_occurrence.place_name if record_occurrence else ""),
                 record.user_id,
                 _excel_text(record.display_name),
                 _excel_text(f"@{record.username}" if record.username else ""),
