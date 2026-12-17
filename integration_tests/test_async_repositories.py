@@ -79,6 +79,7 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 broadcast_test_groups,
                 broadcasts,
                 privacy_requests,
+                personal_data_consents,
                 retention_runs,
                 admin_audit_log,
                 scheduled_jobs,
