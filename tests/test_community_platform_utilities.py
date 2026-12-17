@@ -181,8 +181,8 @@ class CommunityPlatformUtilityTests(unittest.TestCase):
         self.assertEqual(csv_cell("Normal event"), "Normal event")
 
     def test_sensitive_endpoints_have_stricter_rate_limits(self) -> None:
-        self.assertEqual(limit_for_path("/api/v1/auth/telegram").requests, 600)  # type: ignore[union-attr]
-        self.assertEqual(limit_for_path("/api/v1/events").requests, 3000)  # type: ignore[union-attr]
+        self.assertEqual(limit_for_path("/api/v1/auth/telegram").requests, 1500)  # type: ignore[union-attr]
+        self.assertEqual(limit_for_path("/api/v1/events").requests, 12_000)  # type: ignore[union-attr]
         self.assertEqual(authenticated_limit_for_path("/api/v1/attendance/check-in").requests, 20)  # type: ignore[union-attr]
         self.assertEqual(authenticated_limit_for_path("/api/v1/me/feedback").requests, 10)  # type: ignore[union-attr]
         self.assertEqual(authenticated_limit_for_path("/api/v1/analytics/events").requests, 1200)  # type: ignore[union-attr]

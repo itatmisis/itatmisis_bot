@@ -124,9 +124,11 @@ class PersistentSchedulerTests(unittest.IsolatedAsyncioTestCase):
         ):
             await service._execute_safely(job)
 
-        service.broadcasts.fail.assert_awaited_once_with(
-            "all_failed", "RuntimeError('boom')"
-        )
+        service.broadcasts.fail.assert_awaited_once()
+        broadcast_id, error = service.broadcasts.fail.await_args.args
+        self.assertEqual(broadcast_id, "all_failed")
+        self.assertRegex(error, r"^RuntimeError@[^:]+:[^:]+:[0-9]+$")
+        self.assertNotIn("boom", error)
         jobs.retry_or_fail.assert_awaited_once()
 
 

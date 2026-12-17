@@ -90,10 +90,12 @@ class FeedbackRepositoryTests(unittest.IsolatedAsyncioTestCase):
         arguments = pool.fetchrow.await_args.args
         self.assertEqual(
             arguments[1:],
-            (1, 42, "bug_report", "Карточка не открывается"),
+            (1, 42, "bug_report", "Карточка не открывается", None, None, None, None),
         )
         self.assertEqual(result.user_id, 42)
         self.assertEqual(result.feedback_type, "bug_report")
+        self.assertIsNone(result.event_id)
+        self.assertIsNone(result.overall_rating)
 
     async def test_review_records_actor_and_resolution(self) -> None:
         pool = AsyncMock()

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from openpyxl import load_workbook
 
-from community.attendance import AttendanceRecordView
+from community.attendance import AttendanceExportRecord
 from community.events import ApplicationFormField
 from community.participation import Application
 from web.routes.admin_attendance import attendance_csv
@@ -169,7 +169,7 @@ class AdminEventExportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_attendance_export_contains_current_status(self) -> None:
         checked_in_at = datetime(2026, 9, 5, 13, 0, tzinfo=UTC)
-        record = AttendanceRecordView(
+        record = AttendanceExportRecord(
             id=9,
             occurrence_id=21,
             user_id=42,
@@ -179,10 +179,12 @@ class AdminEventExportTests(unittest.IsolatedAsyncioTestCase):
             source="self_qr",
             status="confirmed",
             checked_in_at=checked_in_at,
+            event_title="Мастер-класс",
+            starts_at=checked_in_at,
         )
         repository = SimpleNamespace(
             get_occurrence_scope=AsyncMock(return_value=(1, 13, None, None)),
-            list_attendance=AsyncMock(return_value=[record]),
+            list_attendance_for_export=AsyncMock(return_value=[record]),
         )
         service = SimpleNamespace(repository=repository)
 
@@ -194,6 +196,9 @@ class AdminEventExportTests(unittest.IsolatedAsyncioTestCase):
             )
 
         rows = response_rows(response)
+        repository.list_attendance_for_export.assert_awaited_once_with(
+            scope="occurrence", resource_id=21
+        )
         self.assertEqual(rows[1][1], "Мария Петрова")
         self.assertEqual(rows[1][5:7], ["confirmed", "self_qr"])
         self.assertIn(

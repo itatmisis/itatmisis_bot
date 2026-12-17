@@ -44,17 +44,18 @@ class FakeAuthRepository:
         self.identities: dict[int, TelegramIdentity] = {}
         self.sessions: dict[str, tuple[int, datetime]] = {}
 
-    async def upsert_identity(self, identity: TelegramIdentity) -> None:
-        self.identities[identity.id] = identity
-
-    async def create_session(
+    async def create_authenticated_session(
         self,
         *,
+        identity: TelegramIdentity,
         token_hash: str,
-        user_id: int,
         expires_at: datetime,
-    ) -> None:
-        self.sessions[token_hash] = (user_id, expires_at)
+        now: datetime,
+        ensure_owner: bool = False,
+    ) -> AuthenticatedUser:
+        self.identities[identity.id] = identity
+        self.sessions[token_hash] = (identity.id, expires_at)
+        return AuthenticatedUser(**identity.model_dump())
 
     async def get_session_user(
         self,
