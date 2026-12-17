@@ -40,7 +40,6 @@ def csv_cell(value: object) -> object:
 
 @router.get("/consultant", response_model=ConsultantDashboard)
 async def consultant_dashboard(
-    response: Response,
     user: CurrentUser,
     repository: Annotated[
         PostgresAnalyticsRepository, Depends(get_analytics_repository)
@@ -48,7 +47,6 @@ async def consultant_dashboard(
 ) -> ConsultantDashboard:
     if not has_permission(user, "consultant.dashboard.read", ResourceScope(community_id=1)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    response.headers["Cache-Control"] = "private, no-store"
     return await repository.consultant_dashboard()
 
 

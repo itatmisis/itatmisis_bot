@@ -118,7 +118,7 @@ class WebApiIntegrationTests(unittest.TestCase):
             for session in (consultant, cms):
                 dashboard = client.get(dashboard_path, headers=session)
                 self.assertEqual(dashboard.status_code, 200, dashboard.text)
-                self.assertEqual(dashboard.headers["cache-control"], "private, no-store")
+                self.assertEqual(dashboard.headers["cache-control"], "no-store")
                 body = dashboard.json()
                 self.assertEqual(set(body), {"usage", "incidents"})
                 self.assertEqual(len(body["usage"]), 1)

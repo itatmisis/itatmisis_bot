@@ -28,8 +28,11 @@ class PostgresAnalyticsRepository:
         self.pool = pool
 
     async def consultant_dashboard(self) -> ConsultantDashboard:
-        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
-        end = datetime.combine(today - timedelta(days=today.weekday()), time.min, tzinfo=ZoneInfo("Europe/Moscow"))
+        moscow = ZoneInfo("Europe/Moscow")
+        today = datetime.now(moscow).date()
+        end = datetime.combine(
+            today - timedelta(days=today.weekday()), time.min, tzinfo=moscow
+        )
         start = end - timedelta(weeks=4)
         async with self.pool.acquire() as connection:
             usage = await connection.fetch(
