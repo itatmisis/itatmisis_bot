@@ -7,6 +7,9 @@ import asyncpg
 
 from community.analytics import (
     AnalyticsSummary,
+    ConsultantDashboard,
+    ConsultantIncidentWeek,
+    ConsultantUsageWeek,
     DayMetric,
     EventMetric,
     OriginMetric,
@@ -23,6 +26,53 @@ from community.analytics import (
 class PostgresAnalyticsRepository:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
+
+    async def consultant_dashboard(self) -> ConsultantDashboard:
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        end = datetime.combine(today - timedelta(days=today.weekday()), time.min, tzinfo=ZoneInfo("Europe/Moscow"))
+        start = end - timedelta(weeks=4)
+        async with self.pool.acquire() as connection:
+            usage = await connection.fetch(
+                """
+                SELECT date_trunc('week', occurred_at AT TIME ZONE 'Europe/Moscow')::date AS week,
+                       surface, count(DISTINCT user_id) AS active_users, count(*) AS actions
+                FROM analytics_events
+                WHERE community_id = 1 AND occurred_at >= $1 AND occurred_at < $2
+                  AND user_id IS NOT NULL AND surface IN ('bot', 'mini_app')
+                GROUP BY week, surface
+                HAVING count(DISTINCT user_id) >= 10
+                ORDER BY week DESC, surface
+                """,
+                start,
+                end,
+            )
+            incidents = await connection.fetch(
+                """
+                WITH failures AS (
+                    SELECT updated_at, 'deliveries' AS category
+                    FROM broadcasts
+                    WHERE updated_at >= $1 AND updated_at < $2
+                      AND status IN ('failed', 'completed_with_errors') AND NOT is_test
+                    UNION ALL
+                    SELECT updated_at, 'background_jobs' AS category
+                    FROM scheduled_jobs
+                    WHERE updated_at >= $1 AND updated_at < $2
+                      AND status = 'failed' AND kind <> 'broadcast'
+                )
+                SELECT date_trunc('week', updated_at AT TIME ZONE 'Europe/Moscow')::date AS week,
+                       category, count(*) AS failures
+                FROM failures
+                GROUP BY week, category
+                HAVING count(*) >= 5
+                ORDER BY week DESC, category
+                """,
+                start,
+                end,
+            )
+        return ConsultantDashboard(
+            usage=[ConsultantUsageWeek(**dict(row)) for row in usage],
+            incidents=[ConsultantIncidentWeek(**dict(row)) for row in incidents],
+        )
 
     async def usage_dashboard(
         self,

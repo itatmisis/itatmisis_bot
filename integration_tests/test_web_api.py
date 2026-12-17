@@ -38,6 +38,114 @@ def telegram_init_data(user_id: int) -> str:
     "web integration dependencies are not explicitly enabled",
 )
 class WebApiIntegrationTests(unittest.TestCase):
+    def test_external_consultant_can_only_read_scrubbed_admin_dashboard(self) -> None:
+        owner_id = 1_200_000_000 + secrets.randbelow(100_000_000)
+        consultant_id = owner_id + 1
+        cms_token = "integration-cms-service-token"
+        settings = Settings(
+            _env_file=None,
+            bot_token=BOT_TOKEN,
+            bot_name="itam-test",
+            postgres_host=os.environ["POSTGRES_HOST"],
+            postgres_port=int(os.environ["POSTGRES_PORT"]),
+            postgres_db=os.environ["POSTGRES_DB"],
+            postgres_user=os.environ["POSTGRES_USER"],
+            postgres_password=os.environ["POSTGRES_PASSWORD"],
+            redis_host=os.environ["REDIS_HOST"],
+            redis_port=int(os.environ["REDIS_PORT"]),
+            secret="integration-web-secret-32-bytes-long",
+            community_owner_ids=str(owner_id),
+            cms_service_token=cms_token,
+            mini_app_url="https://community.example/app/",
+        )
+        app = create_app(settings=settings)
+        dashboard_path = "/api/v1/admin/analytics/consultant"
+        with TestClient(app) as client:
+            def login(user_id: int) -> dict[str, str]:
+                response = client.post(
+                    "/api/v1/auth/telegram",
+                    json={"init_data": telegram_init_data(user_id), "personal_data_consent": True},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                return {"Authorization": f"Bearer {response.json()['token']}"}
+
+            owner = login(owner_id)
+            consultant = login(consultant_id)
+            self.assertEqual(client.get(dashboard_path, headers=consultant).status_code, 403)
+            grant = {"user_id": consultant_id, "role": "external_consultant", "scope_type": "community", "scope_id": 1}
+            result = client.post("/api/v1/admin/roles", headers=owner, json=grant)
+            self.assertEqual(result.status_code, 201, result.text)
+            mixed = client.post("/api/v1/admin/roles", headers=owner, json={**grant, "role": "analyst"})
+            self.assertEqual(mixed.status_code, 400, mixed.text)
+
+            async def seed() -> None:
+                await app.state.pool.execute(
+                    """
+                    INSERT INTO telegram_users (id, first_name)
+                    SELECT $1::bigint + i, 'QA' FROM generate_series(10, 19) AS i
+                    """,
+                    owner_id,
+                )
+                for surface, last_user in (("bot", owner_id + 19), ("mini_app", owner_id + 18)):
+                    await app.state.pool.execute(
+                        """
+                        INSERT INTO analytics_events (
+                            event_name, user_id, community_id, entity_id, properties, occurred_at, surface
+                        )
+                        SELECT 'QA', id, 1, 'private-entity', '{"email":"private@example.test"}',
+                               date_trunc('week', now() AT TIME ZONE 'Europe/Moscow')
+                                 AT TIME ZONE 'Europe/Moscow' - interval '5 days', $3
+                        FROM telegram_users WHERE id BETWEEN $1 AND $2
+                        """,
+                        owner_id + 10,
+                        last_user,
+                        surface,
+                    )
+                await app.state.pool.execute(
+                    """
+                    INSERT INTO broadcasts (id, audience, message, scheduled_at, status, updated_at)
+                    SELECT $1 || ':' || i, 'all', 'private notification', now(), 'failed',
+                           date_trunc('week', now() AT TIME ZONE 'Europe/Moscow')
+                             AT TIME ZONE 'Europe/Moscow' - interval '5 days'
+                    FROM generate_series(1, 5) AS i
+                    """,
+                    str(owner_id),
+                )
+
+            assert client.portal is not None
+            client.portal.call(seed)
+            cms = {"X-ITAM-CMS-Token": cms_token, "X-ITAM-CMS-Actor-Id": str(consultant_id)}
+            for session in (consultant, cms):
+                dashboard = client.get(dashboard_path, headers=session)
+                self.assertEqual(dashboard.status_code, 200, dashboard.text)
+                self.assertEqual(dashboard.headers["cache-control"], "private, no-store")
+                body = dashboard.json()
+                self.assertEqual(set(body), {"usage", "incidents"})
+                self.assertEqual(len(body["usage"]), 1)
+                self.assertEqual(set(body["usage"][0]), {"week", "surface", "active_users", "actions"})
+                self.assertEqual(body["usage"][0]["surface"], "bot")
+                self.assertEqual(body["usage"][0]["active_users"], 10)
+                self.assertEqual(len(body["incidents"]), 1)
+                self.assertEqual(set(body["incidents"][0]), {"week", "category", "failures"})
+                self.assertEqual(body["incidents"][0]["failures"], 5)
+                for path in (
+                    "/api/v1/admin/events",
+                    "/api/v1/admin/series",
+                    "/api/v1/admin/knowledge/articles",
+                    "/api/v1/admin/coworking",
+                    "/api/v1/admin/roles/users",
+                    "/api/v1/admin/privacy-requests",
+                    "/api/v1/admin/analytics/usage",
+                    "/api/v1/admin/analytics/events.csv",
+                ):
+                    blocked = client.get(path, headers=session)
+                    self.assertEqual(blocked.status_code, 403, (path, blocked.text))
+                blocked = client.patch("/api/v1/admin/events/1", headers=session, json={"status": "draft"})
+                self.assertEqual(blocked.status_code, 403, blocked.text)
+            self.assertEqual(client.get("/api/v1/credit/bootstrap", headers=consultant).status_code, 403)
+            self.assertEqual(client.get("/api/v1/cms/analytics/usage", headers=cms).status_code, 403)
+            self.assertEqual(client.get("/api/v1/public/showcase", headers=consultant).status_code, 200)
+
     def test_authenticated_admin_and_checkin_flow(self) -> None:
         user_id = 800_000_000 + secrets.randbelow(100_000_000)
         second_user_id = user_id + 1

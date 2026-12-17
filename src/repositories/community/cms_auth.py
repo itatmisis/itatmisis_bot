@@ -29,6 +29,7 @@ ADMIN_ROLES = frozenset(
         "course_teacher",
         "course_admin",
         "analyst",
+        "external_consultant",
         "coworking_manager",
         "mentorship_manager",
     }
@@ -86,6 +87,13 @@ class PostgresCmsAuthRepository:
             user_id,
         )
         roles = {str(row["role"]) for row in rows}
+        if "external_consultant" in roles:
+            return CmsActor(
+                id=int(user["id"]),
+                display_name=str(user["display_name"]),
+                username=user["username"],
+                permissions=["administration"],
+            )
         broad_roles = {
             str(row["role"])
             for row in rows

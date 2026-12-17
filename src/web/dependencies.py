@@ -9,6 +9,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from bot.settings import Settings
+from community.access import is_external_consultant
 from community.auth import WebAuthService
 from community.attendance import AttendanceService
 from community.campaigns import CampaignService
@@ -267,7 +268,12 @@ async def get_session_user(
             resolution_kind,
             resolution_ms,
         )
-    limit = authenticated_limit_for_path(request.url.path)
+    path = request.url.path
+    if is_external_consultant(user) and (
+        path == "/api/v1/admin" or path.startswith(("/api/v1/admin/", "/api/v1/credit/"))
+    ) and (request.method, path) != ("GET", "/api/v1/admin/analytics/consultant"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    limit = authenticated_limit_for_path(path)
     if limit is not None:
         rate_key = authenticated_rate_key(request.url.path, user.id, limit)
         try:

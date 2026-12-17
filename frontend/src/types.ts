@@ -849,3 +849,17 @@ export interface EventAwardPreview {
   to_award: number;
   expires_in: number;
 }
+
+export interface ConsultantDashboard {
+  usage: Array<{
+    week: string;
+    surface: "bot" | "mini_app";
+    active_users: number;
+    actions: number;
+  }>;
+  incidents: Array<{
+    week: string;
+    category: "deliveries" | "background_jobs";
+    failures: number;
+  }>;
+}

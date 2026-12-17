@@ -60,6 +60,8 @@ class CreditService:
         )
 
     async def access(self, user, db=None) -> dict | None:
+        if any(role.role == "external_consultant" for role in user.roles):
+            return None
         if self.owner(user):
             return {
                 "user_id": user.id,

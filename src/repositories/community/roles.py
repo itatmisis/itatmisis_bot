@@ -216,12 +216,32 @@ class PostgresRoleRepository:
     async def grant(self, payload: RoleGrant, actor_id: int) -> RoleAssignmentView:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
-                user_exists = await connection.fetchval(
-                    "SELECT EXISTS (SELECT 1 FROM telegram_users WHERE id = $1)",
+                target = await connection.fetchrow(
+                    "SELECT is_admin FROM telegram_users WHERE id = $1 FOR UPDATE",
                     payload.user_id,
                 )
-                if not user_exists:
+                if target is None:
                     raise ValueError("user not found in the bot database")
+                conflicting_role = await connection.fetchval(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM community_role_assignments
+                        WHERE user_id = $1
+                          AND (role = 'external_consultant') <> ($2 = 'external_consultant')
+                    )
+                    """,
+                    payload.user_id,
+                    payload.role,
+                )
+                if conflicting_role:
+                    raise ValueError("Роль внешнего консультанта нельзя совмещать с другими ролями")
+                if payload.role == "external_consultant" and (
+                    target["is_admin"] or await connection.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM ac_access WHERE user_id = $1)",
+                        payload.user_id,
+                    )
+                ):
+                    raise ValueError("Внешнему консультанту нужна учётная запись без прав администратора или комиссии")
                 if payload.scope_type != "platform":
                     table = {
                         "community": "communities",

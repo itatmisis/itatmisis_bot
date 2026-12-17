@@ -59,6 +59,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         }
     ),
     "analyst": frozenset({"analytics.read", "events.read"}),
+    "external_consultant": frozenset({"consultant.dashboard.read"}),
     "coworking_manager": frozenset({"coworking.manage"}),
     "mentorship_manager": frozenset({"mentorship.manage"}),
 }
@@ -96,11 +97,17 @@ def assignment_matches_scope(
     return expected_scope_id is not None and assignment.scope_id == expected_scope_id
 
 
+def is_external_consultant(user: AuthenticatedUser) -> bool:
+    return any(assignment.role == "external_consultant" for assignment in user.roles)
+
+
 def has_permission(
     user: AuthenticatedUser,
     permission: str,
     scope: ResourceScope,
 ) -> bool:
+    if is_external_consultant(user) and permission != "consultant.dashboard.read":
+        return False
     for assignment in user.roles:
         role_permissions = ROLE_PERMISSIONS.get(assignment.role, frozenset())
         if (
@@ -123,6 +130,8 @@ def has_permission_in_any_scope(
     permission: str,
 ) -> bool:
     """Check a permission without granting access to a specific resource."""
+    if is_external_consultant(user) and permission != "consultant.dashboard.read":
+        return False
     for assignment in user.roles:
         role_permissions = ROLE_PERMISSIONS.get(assignment.role, frozenset())
         if "*" in role_permissions or permission in role_permissions:
@@ -142,6 +151,8 @@ def allowed_club_ids(
     community_id: int,
 ) -> set[int] | None:
     """Return None for broad access, otherwise explicitly allowed clubs."""
+    if is_external_consultant(user):
+        return set()
     if has_permission(user, permission, ResourceScope(community_id=community_id)):
         return None
     result: set[int] = set()

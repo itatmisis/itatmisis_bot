@@ -1,3 +1,4 @@
+import { ConsultantView } from "./ConsultantView";
 import { ScheduledCheckins } from "./ScheduledCheckins";
 import { useLiveQr } from "./useLiveQr";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11615,6 +11616,7 @@ function RolesManager({
   const chooseRole = (nextRole: string) => {
     setRole(nextRole);
     if (
+      nextRole === "external_consultant" ||
       nextRole === "coworking_manager" ||
       nextRole === "mentorship_manager" ||
       nextRole === "media_editor"
@@ -11731,6 +11733,7 @@ function RolesManager({
   };
   const roleLabels: Record<string, string> = {
     analyst: "Аналитик",
+    external_consultant: "Внешний консультант",
     community_manager: "Менеджер сообщества",
     content_editor: "Редактор контента",
     media_editor: "Медиаредактор",
@@ -11989,6 +11992,7 @@ function RolesManager({
                   <option value="content_editor">Редактор контента</option>
                   <option value="media_editor">Медиаредактор</option>
                   <option value="analyst">Аналитик</option>
+                  <option value="external_consultant">Внешний консультант</option>
                   <option value="community_manager">Менеджер сообщества</option>
                   <option value="platform_admin">
                     Администратор платформы
@@ -12000,6 +12004,7 @@ function RolesManager({
                 Область доступа
                 <select
                   disabled={
+                    role === "external_consultant" ||
                     role === "coworking_manager" ||
                     role === "mentorship_manager" ||
                     role === "media_editor" ||
@@ -12027,6 +12032,7 @@ function RolesManager({
                     value={scopeId}
                     onChange={(event) => setScopeId(event.target.value)}
                     disabled={
+                      role === "external_consultant" ||
                       role === "coworking_manager" ||
                       role === "mentorship_manager" ||
                       role === "media_editor" ||
@@ -12046,7 +12052,9 @@ function RolesManager({
                     ))}
                   </select>
                   <small>
-                    {role === "coworking_manager"
+                    {role === "external_consultant"
+                      ? "Сводная аналитика и статистика сбоев. Назначается отдельной учётной записи."
+                      : role === "coworking_manager"
                       ? "Доступ только к управлению коворкингом сообщества ITAM."
                       : role === "mentorship_manager"
                         ? "Получает все новые заявки и управляет менторской программой."
@@ -13002,6 +13010,12 @@ function OnboardingManager({
 }
 
 export function AdminView({ user }: { user: User }) {
+  return user.roles.some(({ role }) => role === "external_consultant")
+    ? <ConsultantView />
+    : <CommunityAdminView user={user} />;
+}
+
+function CommunityAdminView({ user }: { user: User }) {
   const [section, setSection] = useState<AdminSection>("events");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const adminNavRef = useRef<HTMLElement>(null);

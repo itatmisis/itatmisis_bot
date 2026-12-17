@@ -4,6 +4,7 @@ import type {
   Application,
   ApplicationFormOptions,
   AnalyticsSummary,
+  ConsultantDashboard,
   AttendanceRecord,
   AttendanceSession,
   AttendanceDisplayLink,
@@ -189,6 +190,8 @@ export async function resumeCmsSession(signal?: AbortSignal): Promise<User> {
 }
 
 export const api = {
+  consultantDashboard: (signal: AbortSignal) =>
+    request<ConsultantDashboard>("/api/v1/admin/analytics/consultant", { cache: "no-store", signal }),
   acceptPersonalDataConsent: () =>
     request<PersonalDataConsentStatus>("/api/v1/me/personal-data-consent", {
       method: "POST",

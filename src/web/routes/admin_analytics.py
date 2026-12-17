@@ -4,12 +4,11 @@ from typing import Annotated, Literal
 import csv
 from io import StringIO
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from community.access import ResourceScope, has_permission
 from bot.settings import Settings
-from community.analytics import AnalyticsSummary, UsageAnalyticsDashboard
+from community.analytics import AnalyticsSummary, ConsultantDashboard, UsageAnalyticsDashboard
 from repositories.community import PostgresAnalyticsRepository
 from web.dependencies import CurrentUser, get_analytics_repository, get_settings
 
@@ -37,6 +36,20 @@ def csv_cell(value: object) -> object:
     if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
         return "'" + value
     return value
+
+
+@router.get("/consultant", response_model=ConsultantDashboard)
+async def consultant_dashboard(
+    response: Response,
+    user: CurrentUser,
+    repository: Annotated[
+        PostgresAnalyticsRepository, Depends(get_analytics_repository)
+    ],
+) -> ConsultantDashboard:
+    if not has_permission(user, "consultant.dashboard.read", ResourceScope(community_id=1)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await repository.consultant_dashboard()
 
 
 @router.get("/usage", response_model=UsageAnalyticsDashboard)

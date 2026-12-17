@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -136,3 +138,21 @@ class UsageAnalyticsDashboard(BaseModel):
     daily: list[UsageDayMetric] = Field(default_factory=list)
     actions: list[UsageActionMetric] = Field(default_factory=list)
     funnel: list[UsageFunnelStep] = Field(default_factory=list)
+
+
+class ConsultantUsageWeek(BaseModel):
+    week: date
+    surface: Literal["bot", "mini_app"]
+    active_users: int
+    actions: int
+
+
+class ConsultantIncidentWeek(BaseModel):
+    week: date
+    category: Literal["deliveries", "background_jobs"]
+    failures: int
+
+
+class ConsultantDashboard(BaseModel):
+    usage: list[ConsultantUsageWeek]
+    incidents: list[ConsultantIncidentWeek]

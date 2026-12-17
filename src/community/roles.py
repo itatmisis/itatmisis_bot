@@ -20,6 +20,7 @@ RoleName = Literal[
     "course_teacher",
     "course_admin",
     "analyst",
+    "external_consultant",
     "coworking_manager",
     "mentorship_manager",
 ]
@@ -40,6 +41,8 @@ class RoleGrant(BaseModel):
             raise ValueError("resource scope requires scope_id")
         if self.role in {"owner", "platform_admin"} and self.scope_type != "platform":
             raise ValueError("owner and platform_admin must use platform scope")
+        if self.role == "external_consultant" and (self.scope_type != "community" or self.scope_id != 1):
+            raise ValueError("Внешнего консультанта можно назначить только на сообщество ITAM")
         if self.role == "coworking_manager" and self.scope_type != "community":
             raise ValueError("coworking_manager must use community scope")
         if self.role == "mentorship_manager" and self.scope_type != "community":
