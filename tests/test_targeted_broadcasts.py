@@ -36,7 +36,7 @@ class TargetAuthorization(unittest.IsolatedAsyncioTestCase):
 
     async def call_personal(self, chat_username, immediate=True):
         repository = AsyncMock()
-        repository.get_preview_scope.return_value = ("personal_username", {"username": "recipient"})
+        repository.get_preview_scope.return_value = ("personal_username", {"username": "recipient"}, None)
         repository.get_personal_recipient.return_value = 42
         repository.enqueue_from_preview.return_value = (True, "admin:personal_username:1:abc")
         repository.get_summary.return_value = SimpleNamespace(recipient_count=1)

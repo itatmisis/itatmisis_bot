@@ -437,6 +437,7 @@ async def create_broadcast(
     preview_scope = await repository.get_preview_scope(
         preview_id=payload.preview_id,
         actor_id=user.id,
+        idempotency_key=idempotency_key,
     )
     if preview_scope is None or preview_scope[0] != payload.audience:
         raise HTTPException(status_code=409, detail="broadcast preview not found")
@@ -447,6 +448,11 @@ async def create_broadcast(
         event_service=event_service,
         series_service=series_service,
     )
+    if preview_scope[2] is not None:
+        existing = await repository.get_summary(preview_scope[2])
+        if existing is None:
+            raise HTTPException(status_code=409, detail="broadcast no longer exists")
+        return existing
     if payload.send_immediately and payload.scheduled_at is not None:
         raise HTTPException(
             status_code=400,

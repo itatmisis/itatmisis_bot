@@ -360,6 +360,12 @@ class WebApiIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 repeated_broadcast.json()["id"], scheduled_broadcast.json()["id"]
             )
+            consumed_preview = client.post(
+                "/api/v1/admin/broadcasts",
+                headers={**headers, "Idempotency-Key": f"fresh-key-{suffix}"},
+                json=scheduled_payload,
+            )
+            self.assertEqual(consumed_preview.status_code, 409, consumed_preview.text)
             cancelled_broadcast = client.delete(
                 f"/api/v1/admin/broadcasts/{scheduled_broadcast.json()['id']}",
                 headers=headers,

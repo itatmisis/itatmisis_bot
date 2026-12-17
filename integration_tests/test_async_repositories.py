@@ -3,7 +3,7 @@ import datetime as dt
 import os
 import time
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import asyncpg
 
@@ -26,6 +26,7 @@ from services.audit import AdminAuditService
 from services.broadcasts import BroadcastService
 from community.attendance import AttendanceNotFound, QrChallengeSigner
 from community.campaigns import CampaignCreate
+from community.consents import PERSONAL_DATA_CONSENT_VERSION
 from community.events import EventCreate, EventUpdate, OccurrenceCreate
 from community.knowledge import KnowledgeArticleCreate, KnowledgeLink
 from community.models import TelegramIdentity
@@ -110,6 +111,16 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.pool.close()
 
+    async def accept_consent(self, *user_ids: int) -> None:
+        await self.pool.executemany(
+            """
+            INSERT INTO personal_data_consents
+                (user_id, consent_version, consent_text, document_url, source)
+            VALUES ($1, $2, 'Integration consent', 'https://example.test/consent', 'mini_app_onboarding')
+            """,
+            [(user_id, PERSONAL_DATA_CONSENT_VERSION) for user_id in user_ids],
+        )
+
     async def test_user_profile_and_broadcast_flow(self) -> None:
         await self.users.save_user(
             42,
@@ -133,6 +144,8 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         assert user is not None
         self.assertEqual(user.profile.email, "ada@example.com")
         self.assertEqual(user.profile.skills, ["math", "python"])
+        self.assertEqual(await self.users.get_broadcast_users("all"), [])
+        await self.accept_consent(42)
         self.assertEqual(await self.users.get_broadcast_users("all"), [42])
         recent = await self.users.get_users_after_timestamp(
             dt.datetime.now() - dt.timedelta(minutes=1)
@@ -280,11 +293,13 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_broadcast_outbox_is_idempotent_and_audited(self) -> None:
         await self.users.save_user(42, "Ada", None, "ada")
+        await self.accept_consent(42)
+        bot = AsyncMock()
         service = BroadcastService(
             self.broadcasts,
             self.users,
             AdminAuditService(self.audit),
-            AsyncMock(),
+            bot,
             concurrency=4,
             rate_limit=30,
             max_delivery_attempts=2,
@@ -315,13 +330,9 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             1,
         )
 
-        with patch(
-            "services.broadcasts.send_message", new=AsyncMock(return_value=True)
-        ) as sender:
-            await service.execute("all_e2e_idempotent")
-            await service.execute("all_e2e_idempotent")
-
-        sender.assert_awaited_once()
+        await service.execute("all_e2e_idempotent")
+        await service.execute("all_e2e_idempotent")
+        bot.send_message.assert_awaited_once()
         record = await self.pool.fetchrow(
             """
             SELECT status, recipient_count, sent_count, failed_count
@@ -425,6 +436,7 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             series_id,
         )
 
+        await self.accept_consent(2, 3, 4, 5, 6, 7)
         preview = await self.broadcasts.create_preview(
             preview_id="event-registrants-preview",
             actor_id=1,
@@ -790,6 +802,13 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """,
             community_id,
         )
+        await self.pool.execute(
+            """
+            INSERT INTO event_occurrences (event_id, starts_at, ends_at)
+            VALUES ($1, CURRENT_TIMESTAMP + interval '1 day', CURRENT_TIMESTAMP + interval '25 hours')
+            """,
+            people_event,
+        )
         results = await asyncio.gather(
             self.participation.apply_individual(
                 event_id=people_event, user_id=101, note="", answers={}
@@ -919,12 +938,14 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         await self.users.save_user(1, "Organizer", None, "organizer")
         await self.users.save_user(42, "Ada", None, "ada")
+        await self.accept_consent(42)
+        bot = AsyncMock()
         run_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
         service = BroadcastService(
             self.broadcasts,
             self.users,
             AdminAuditService(self.audit),
-            AsyncMock(),
+            bot,
             concurrency=2,
             rate_limit=30,
         )
@@ -944,11 +965,8 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(first, ("community:explicit:test", True))
         self.assertEqual(second, ("community:explicit:test", False))
-        with patch(
-            "services.broadcasts.send_message", new=AsyncMock(return_value=True)
-        ) as sender:
-            await service.execute("community:explicit:test")
-        sender.assert_awaited_once()
+        await service.execute("community:explicit:test")
+        bot.send_message.assert_awaited_once()
 
         community_id = await self.pool.fetchval(
             "SELECT id FROM communities WHERE slug = 'itam'"

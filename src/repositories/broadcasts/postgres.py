@@ -513,16 +513,6 @@ class BroadcastRepositoryPostgres:
     ) -> tuple[bool, str]:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
-                existing_id = await connection.fetchval(
-                    """
-                    SELECT id FROM broadcasts
-                    WHERE created_by = $1 AND idempotency_key = $2
-                    """,
-                    actor_id,
-                    idempotency_key,
-                )
-                if existing_id is not None:
-                    return False, str(existing_id)
                 preview = await connection.fetchrow(
                     """
                     SELECT * FROM broadcast_previews
@@ -534,6 +524,15 @@ class BroadcastRepositoryPostgres:
                 )
                 if preview is None:
                     raise ValueError("broadcast preview not found")
+                existing = await connection.fetchrow(
+                    "SELECT id, preview_id FROM broadcasts WHERE created_by = $1 AND idempotency_key = $2",
+                    actor_id,
+                    idempotency_key,
+                )
+                if existing is not None:
+                    if existing["preview_id"] != preview_id:
+                        raise ValueError("idempotency key already used for another preview")
+                    return False, str(existing["id"])
                 if preview["consumed_at"] is not None:
                     raise ValueError("broadcast preview already used")
                 if preview["expires_at"] <= datetime.now(preview["expires_at"].tzinfo):
@@ -584,7 +583,8 @@ class BroadcastRepositoryPostgres:
                         scheduled_at, preview_id, idempotency_key,
                         recipient_count, alumni_relevant
                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                    ON CONFLICT (id) DO NOTHING
+                    ON CONFLICT (created_by, idempotency_key)
+                    WHERE idempotency_key IS NOT NULL DO NOTHING
                     RETURNING TRUE
                     """,
                     broadcast_id,
@@ -599,7 +599,7 @@ class BroadcastRepositoryPostgres:
                     bool(preview_filters.get("alumni_relevant", False)),
                 )
                 if not inserted:
-                    return False, broadcast_id
+                    raise ValueError("idempotency key already used for another preview")
                 if explicit_recipients:
                     await connection.executemany(
                         """
@@ -666,22 +666,28 @@ class BroadcastRepositoryPostgres:
         *,
         preview_id: str,
         actor_id: int,
-    ) -> tuple[str, dict[str, object]] | None:
+        idempotency_key: str,
+    ) -> tuple[str, dict[str, object], str | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT audience, filters
-            FROM broadcast_previews
-            WHERE id = $1 AND created_by = $2 AND consumed_at IS NULL
+            SELECT preview.audience, preview.filters, broadcast.id AS existing_id
+            FROM broadcast_previews AS preview
+            LEFT JOIN broadcasts AS broadcast
+              ON broadcast.preview_id = preview.id AND broadcast.created_by = $2
+                AND broadcast.idempotency_key = $3
+            WHERE preview.id = $1 AND preview.created_by = $2
+              AND (preview.consumed_at IS NULL OR broadcast.id IS NOT NULL)
             """,
             preview_id,
             actor_id,
+            idempotency_key,
         )
         if row is None:
             return None
         filters = row["filters"]
         if isinstance(filters, str):
             filters = json.loads(filters)
-        return str(row["audience"]), dict(filters)
+        return str(row["audience"]), dict(filters), row["existing_id"]
 
     async def get_broadcast_scope(
         self,
