@@ -4700,7 +4700,13 @@ function EventWorkspace({
     try {
       await api.createBroadcast({
         audience: "event_registrants",
-        message: `${broadcastMessage.trim()}\n\n<a href="${feedbackLink}">Заполнить форму обратной связи</a>`,
+        message: `${broadcastMessage
+          .trim()
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")}\n\n<a href="${feedbackLink
+          .replace(/&/g, "&amp;")
+          .replace(/"/g, "&quot;")}">Заполнить форму обратной связи</a>`,
         scheduled_at: null,
         send_immediately: true,
         disable_notification: false,

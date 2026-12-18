@@ -43,7 +43,7 @@ class PersistentScheduler:
         poll_interval: float = 1.0,
         max_attempts: int = 5,
         concurrency: int = 4,
-        stale_after_seconds: float = 3600.0,
+        stale_after_seconds: float = 300.0,
         broadcasts: BroadcastService | None = None,
     ) -> None:
         self.jobs = jobs

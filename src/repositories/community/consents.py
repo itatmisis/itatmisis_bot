@@ -87,3 +87,15 @@ class PostgresPersonalDataConsentRepository:
             telegram_update_id,
         )
         return await self.status(user_id=user_id)
+
+    async def revoke(self, *, user_id: int) -> PersonalDataConsentStatus:
+        await self.pool.execute(
+            """
+            UPDATE personal_data_consents
+            SET revoked_at = CURRENT_TIMESTAMP
+            WHERE user_id = $1
+              AND revoked_at IS NULL
+            """,
+            user_id,
+        )
+        return await self.status(user_id=user_id)

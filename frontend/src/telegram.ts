@@ -72,6 +72,50 @@ export function hapticSelection(): void {
   if (telegramSupports("6.1")) telegram()?.HapticFeedback?.selectionChanged?.();
 }
 
+interface BackButtonEntry {
+  handler: () => void;
+  webApp: TelegramWebApp;
+}
+
+const backButtonStack: BackButtonEntry[] = [];
+
+export function acquireTelegramBackButton(
+  handler: () => void,
+  webApp = telegram(),
+): () => void {
+  if (!webApp?.BackButton || !telegramSupports("6.1", webApp)) {
+    return () => {};
+  }
+  const previous = backButtonStack[backButtonStack.length - 1];
+  if (previous) {
+    previous.webApp.BackButton?.offClick(previous.handler);
+  }
+  const entry: BackButtonEntry = { handler, webApp };
+  backButtonStack.push(entry);
+  webApp.BackButton.show();
+  webApp.BackButton.onClick(handler);
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const index = backButtonStack.lastIndexOf(entry);
+    const wasTop = index === backButtonStack.length - 1;
+    if (index >= 0) {
+      backButtonStack.splice(index, 1);
+    }
+    webApp.BackButton?.offClick(handler);
+    if (!wasTop) return;
+    const nextTop = backButtonStack[backButtonStack.length - 1];
+    if (nextTop) {
+      nextTop.webApp.BackButton?.show();
+      nextTop.webApp.BackButton?.onClick(nextTop.handler);
+    } else {
+      webApp.BackButton?.hide();
+    }
+  };
+}
+
 export function confirmAction(message: string): Promise<boolean> {
   const webApp = telegram();
   if (webApp?.initData && webApp.showConfirm && telegramSupports("6.2", webApp)) {

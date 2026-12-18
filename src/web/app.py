@@ -408,22 +408,6 @@ def create_app(
     )
     app.state.local_rate_limiter = local_rate_limiter
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=app_settings.allowed_origins(),
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=[
-            "Authorization",
-            "Content-Type",
-            "Idempotency-Key",
-            "X-Client-Request-ID",
-            "X-Request-ID",
-        ],
-        expose_headers=["Server-Timing", "X-Request-ID"],
-        max_age=600,
-    )
-
-    app.add_middleware(
         RequestBudgetMiddleware,
         max_inflight=app_settings.api_max_inflight,
         timeout=app_settings.api_request_timeout,
@@ -566,6 +550,23 @@ def create_app(
             return response
         finally:
             reset_request_id(request_id_token)
+
+    # Register CORS outermost so 429/500/503 responses from inner middleware retain CORS headers.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.allowed_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Client-Request-ID",
+            "X-Request-ID",
+        ],
+        expose_headers=["Server-Timing", "X-Request-ID"],
+        max_age=600,
+    )
 
     @app.get("/health/live", tags=["health"])
     async def live() -> dict[str, str]:

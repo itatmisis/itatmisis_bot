@@ -365,6 +365,24 @@ class UserRepositoryPostgres(UserRepositoryBase):
                 if invite["expired"]:
                     raise ValueError("Invite code expired")
 
+                await connection.fetchrow(
+                    "SELECT id FROM telegram_users WHERE id = $1 FOR UPDATE",
+                    user_id,
+                )
+                is_external_consultant = await connection.fetchval(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM community_role_assignments
+                        WHERE user_id = $1 AND role = 'external_consultant'
+                    )
+                    """,
+                    user_id,
+                )
+                if is_external_consultant:
+                    raise ValueError(
+                        "Роль внешнего консультанта нельзя совмещать с правами администратора"
+                    )
+
                 await connection.execute(
                     """
                     UPDATE admin_invite_codes

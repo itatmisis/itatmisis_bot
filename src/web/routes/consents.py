@@ -42,3 +42,14 @@ async def accept_consent(
         user_id=user.id,
         source="mini_app_onboarding",
     )
+
+
+@router.delete("", response_model=PersonalDataConsentStatus)
+async def revoke_consent(
+    user: SessionUser,
+    repository: Annotated[
+        PostgresPersonalDataConsentRepository,
+        Depends(get_personal_data_consent_repository),
+    ],
+) -> PersonalDataConsentStatus:
+    return await repository.revoke(user_id=user.id)

@@ -126,7 +126,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     }
     throw new ApiError(message, response.status, code, occurrenceId);
   }
-  if (method !== "GET") clearGetCache();
+  if (method !== "GET" && path !== "/api/v1/analytics/events") clearGetCache();
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }

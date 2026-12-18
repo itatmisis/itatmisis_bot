@@ -14,7 +14,7 @@ import { createCheckInGuard, checkInErrorMessage } from "./checkIn";
 import { completeBoot, markBoot, retryBoot, stageBoot } from "./boot";
 import { isCurrentEvent } from "./eventSchedule";
 import { collectPerformanceProperties, runWhenIdle, startWebVitalsReporting } from "./performance";
-import { hapticImpact, hapticNotification, hapticSelection, launchApplicationEventId, launchArticleId, launchAttribution, launchCheckInToken, launchEventId, launchFeedbackEventId, parseScannedToken, telegram, telegramSupports } from "./telegram";
+import { acquireTelegramBackButton, hapticImpact, hapticNotification, hapticSelection, launchApplicationEventId, launchArticleId, launchAttribution, launchCheckInToken, launchEventId, launchFeedbackEventId, parseScannedToken, telegram, telegramSupports } from "./telegram";
 import type {
   Application,
   EventDetails,
@@ -419,17 +419,9 @@ function EventDialog({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
-    const webApp = telegram();
-    const close = () => onClose();
-    if (telegramSupports("6.1", webApp)) {
-      webApp?.BackButton?.show();
-      webApp?.BackButton?.onClick(close);
-    }
+    const releaseBack = acquireTelegramBackButton(() => onClose());
     return () => {
-      if (telegramSupports("6.1", webApp)) {
-        webApp?.BackButton?.offClick(close);
-        webApp?.BackButton?.hide();
-      }
+      releaseBack();
       if (dialog?.open) dialog.close();
     };
   }, [onClose]);
@@ -807,18 +799,8 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
 
   useEffect(() => {
     if (!selected) return;
-    const webApp = telegram();
     const back = clubMemberDetail ? () => setClubMemberDetail(undefined) : closeArticle;
-    if (telegramSupports("6.1", webApp)) {
-      webApp?.BackButton?.show();
-      webApp?.BackButton?.onClick(back);
-    }
-    return () => {
-      if (telegramSupports("6.1", webApp)) {
-        webApp?.BackButton?.offClick(back);
-        webApp?.BackButton?.hide();
-      }
-    };
+    return acquireTelegramBackButton(back);
   }, [closeArticle, clubMemberDetail, selected]);
 
   const toggleSubscription = async (article: KnowledgeArticle) => {
@@ -1053,18 +1035,7 @@ function PeopleView({ onDetailChange }: { onDetailChange: (open: boolean) => voi
 
   useEffect(() => {
     if (!selected) return;
-    const webApp = telegram();
-    const back = () => setSelected(undefined);
-    if (telegramSupports("6.1", webApp)) {
-      webApp?.BackButton?.show();
-      webApp?.BackButton?.onClick(back);
-    }
-    return () => {
-      if (telegramSupports("6.1", webApp)) {
-        webApp?.BackButton?.offClick(back);
-        webApp?.BackButton?.hide();
-      }
-    };
+    return acquireTelegramBackButton(() => setSelected(undefined));
   }, [selected]);
 
   const openMember = async (userId: number) => {
@@ -1488,10 +1459,7 @@ function MentorsView({ onDetailChange }: { onDetailChange: (open: boolean) => vo
 
   useEffect(() => {
     if (!selected && !showMatching) return;
-    const webApp = telegram();
-    const back = () => { setSelected(undefined); setShowMatching(false); };
-    if (telegramSupports("6.1", webApp)) { webApp?.BackButton?.show(); webApp?.BackButton?.onClick(back); }
-    return () => { if (telegramSupports("6.1", webApp)) { webApp?.BackButton?.offClick(back); webApp?.BackButton?.hide(); } };
+    return acquireTelegramBackButton(() => { setSelected(undefined); setShowMatching(false); });
   }, [selected, showMatching]);
 
   useEffect(() => {
@@ -1960,7 +1928,9 @@ function MiniApp() {
     const initialTab: Tab = CMS_PORTAL_MODE ? "admin" : "today";
     window.history.replaceState(tabHistoryState(initialTab), "");
     const handlePopState = (event: PopStateEvent) => {
-      const nextTab = tabFromHistoryState(event.state) || "today";
+      const nextTab =
+        tabFromHistoryState(event.state) ||
+        (knowledgeHistoryDepth(event.state) > 0 ? "knowledge" : "today");
       setAttendanceLocation(attendanceLocationFromState(event.state));
       markTabVisited(nextTab);
       setTab(nextTab);
@@ -2311,26 +2281,13 @@ function MiniApp() {
   useEffect(() => { if (!CMS_PORTAL_MODE && user?.personal_data_consent.accepted) void api.track("tab_opened", "tab", tab); }, [tab, user]);
 
   useEffect(() => {
-    const webApp = tg;
     const nestedViewOwnsBack = Boolean(selectedEvent || (tab === "knowledge" && knowledgeDetailOpen));
     const rootOwnsBack = tab !== "today" && !nestedViewOwnsBack;
-    let showTimer = 0;
-    const back = () => {
+    if (!rootOwnsBack) return;
+    return acquireTelegramBackButton(() => {
       hapticImpact("light");
       window.history.back();
-    };
-    if (telegramSupports("6.1", webApp) && rootOwnsBack) {
-      showTimer = window.setTimeout(() => {
-        webApp?.BackButton?.show();
-        webApp?.BackButton?.onClick(back);
-      }, 0);
-    } else if (telegramSupports("6.1", webApp) && !nestedViewOwnsBack) {
-      webApp?.BackButton?.hide();
-    }
-    return () => {
-      window.clearTimeout(showTimer);
-      if (telegramSupports("6.1", webApp)) webApp?.BackButton?.offClick(back);
-    };
+    }, tg);
   }, [knowledgeDetailOpen, selectedEvent, tab, tg]);
 
   if (loading) return <main className="state-screen state-screen--loading"><div className="brand-lockup"><BrandLogo /></div><LoadingState label="Собираем твой ITAM…" /></main>;
