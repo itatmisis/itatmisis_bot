@@ -189,5 +189,39 @@ class CommunityNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<позже>", message)
 
 
+
+    async def test_sync_and_schedule_event_reminders_avoid_n_plus_one_queries(
+        self,
+    ) -> None:
+        self.repository.recipients = list(range(1, 21))
+        occ_calls = 0
+        rec_calls = 0
+        orig_get_occ = self.repository.get_occurrence
+        orig_get_rec = self.repository.get_occurrence_recipients
+
+        async def counted_get_occ(occurrence_id: int):
+            nonlocal occ_calls
+            occ_calls += 1
+            return await orig_get_occ(occurrence_id)
+
+        async def counted_get_rec(occurrence_id: int, *, include_hidden: bool = False):
+            nonlocal rec_calls
+            rec_calls += 1
+            return await orig_get_rec(occurrence_id, include_hidden=include_hidden)
+
+        self.repository.get_occurrence = counted_get_occ  # type: ignore[method-assign]
+        self.repository.get_occurrence_recipients = counted_get_rec  # type: ignore[method-assign]
+
+        await self.service.sync_event_reminders(7, list(range(1, 21)), actor_id=99)
+        self.assertEqual(occ_calls, 1)
+        self.assertEqual(rec_calls, 1)
+
+        occ_calls = 0
+        rec_calls = 0
+        await self.service.schedule_event_reminders(7, actor_id=99)
+        self.assertEqual(occ_calls, 1)
+        self.assertEqual(rec_calls, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

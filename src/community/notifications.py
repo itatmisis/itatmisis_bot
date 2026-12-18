@@ -168,8 +168,10 @@ class CommunityNotificationService:
         *,
         actor_id: int | None = None,
         now: datetime | None = None,
+        occurrence: NotificationOccurrence | None = None,
     ) -> None:
-        occurrence = await self.repository.get_occurrence(occurrence_id)
+        if occurrence is None:
+            occurrence = await self.repository.get_occurrence(occurrence_id)
         if occurrence is None or occurrence.status == "cancelled":
             return
         current_time = now or datetime.now(UTC)
@@ -207,19 +209,27 @@ class CommunityNotificationService:
         *,
         actor_id: int | None = None,
         now: datetime | None = None,
+        occurrence: NotificationOccurrence | None = None,
+        qualified_recipients: set[int] | None = None,
     ) -> None:
         """Keep reminders while any source still qualifies the participant."""
-        occurrence = await self.repository.get_occurrence(occurrence_id)
-        if (
-            occurrence is not None
-            and occurrence.status != "cancelled"
-            and user_id in await self.repository.get_occurrence_recipients(occurrence_id)
-        ):
-            await self.schedule_user_reminders(
-                occurrence_id, user_id, actor_id=actor_id, now=now
-            )
-        else:
-            await self.cancel_user_reminders(occurrence_id, user_id)
+        if occurrence is None:
+            occurrence = await self.repository.get_occurrence(occurrence_id)
+        if occurrence is not None and occurrence.status != "cancelled":
+            if qualified_recipients is None:
+                qualified_recipients = set(
+                    await self.repository.get_occurrence_recipients(occurrence_id)
+                )
+            if user_id in qualified_recipients:
+                await self.schedule_user_reminders(
+                    occurrence_id,
+                    user_id,
+                    actor_id=actor_id,
+                    now=now,
+                    occurrence=occurrence,
+                )
+                return
+        await self.cancel_user_reminders(occurrence_id, user_id)
 
     async def sync_application_reminders(
         self,
@@ -238,12 +248,26 @@ class CommunityNotificationService:
         *,
         actor_id: int | None = None,
     ) -> None:
+        if not recipients:
+            return
         for occurrence_id in await self.repository.get_event_occurrences(
             event_id, include_hidden=True
         ):
+            occurrence = await self.repository.get_occurrence(occurrence_id)
+            if occurrence is None or occurrence.status == "cancelled":
+                for user_id in recipients:
+                    await self.cancel_user_reminders(occurrence_id, user_id)
+                continue
+            qualified_recipients = set(
+                await self.repository.get_occurrence_recipients(occurrence_id)
+            )
             for user_id in recipients:
                 await self.sync_user_reminders(
-                    occurrence_id, user_id, actor_id=actor_id
+                    occurrence_id,
+                    user_id,
+                    actor_id=actor_id,
+                    occurrence=occurrence,
+                    qualified_recipients=qualified_recipients,
                 )
 
     async def schedule_series_reminders(
@@ -274,6 +298,9 @@ class CommunityNotificationService:
         actor_id: int | None = None,
     ) -> None:
         for occurrence_id in await self.repository.get_event_occurrences(event_id):
+            occurrence = await self.repository.get_occurrence(occurrence_id)
+            if occurrence is None or occurrence.status == "cancelled":
+                continue
             for user_id in await self.repository.get_occurrence_recipients(
                 occurrence_id
             ):
@@ -281,6 +308,7 @@ class CommunityNotificationService:
                     occurrence_id,
                     user_id,
                     actor_id=actor_id,
+                    occurrence=occurrence,
                 )
 
     async def cancel_event_reminders(self, event_id: int) -> None:

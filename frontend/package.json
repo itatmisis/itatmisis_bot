@@ -9,7 +9,8 @@
     "test:boot": "node --test tests/boot-recovery.test.mjs",
     "test:mentorship": "node --test tests/mentorship-admin.test.mjs",
     "typecheck": "tsc -b --pretty false",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "api:types": "npx --yes openapi-typescript openapi.json -o src/api.generated.ts"
   },
   "dependencies": {
     "qrcode.react": "4.2.0",
