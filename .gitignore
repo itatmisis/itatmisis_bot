@@ -30,3 +30,5 @@ frontend/*.tsbuildinfo
 exports/*.csv
 *.log
 .wrangler/
+
+/docs/security-audit-2026-08-26.md
