@@ -348,13 +348,13 @@ class AdminSeriesPublishProgramScopeTests(unittest.TestCase):
         self.assertTrue(scope_calls, "ResourceScope call not found in publish_program")
 
         has_club_id = any(
-            kw.arg == "club_id" and ast.unparse(kw.value) == "current.lead_club_id"
+            kw.arg == "club_id" and ast.unparse(kw.value) == "current.attribution.lead_club_id"
             for call in scope_calls
             for kw in call.keywords
         )
         self.assertTrue(
             has_club_id,
-            "publish_program must pass club_id=current.lead_club_id to ResourceScope",
+            "publish_program must pass club_id=current.attribution.lead_club_id to ResourceScope",
         )
 
 

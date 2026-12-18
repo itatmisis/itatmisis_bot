@@ -173,7 +173,7 @@ async def publish_series_program(
         "events.write",
         ResourceScope(
             community_id=current.community_id,
-            club_id=current.lead_club_id,
+            club_id=current.attribution.lead_club_id,
             series_id=series_id,
         ),
     ):
