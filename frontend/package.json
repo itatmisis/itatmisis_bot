@@ -13,6 +13,7 @@
     "api:types": "npx --yes openapi-typescript openapi.json -o src/api.generated.ts"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.8",
     "qrcode.react": "4.2.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",

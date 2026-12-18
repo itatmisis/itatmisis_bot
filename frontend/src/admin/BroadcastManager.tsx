@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api";
-import type {
-  BroadcastPreview,
-  BroadcastSummary,
-  BroadcastTestGroup,
-} from "../types";
+import { queryKeys } from "../queryClient";
+import type { BroadcastPreview } from "../types";
 import {
   BrandLogo,
   EmptyState,
@@ -19,8 +17,17 @@ import {
 import { localValue, plainText } from "./helpers";
 
 export function BroadcastManager() {
-  const [items, setItems] = useState<BroadcastSummary[]>([]);
-  const [testGroups, setTestGroups] = useState<BroadcastTestGroup[]>([]);
+  const queryClient = useQueryClient();
+  const broadcastsQuery = useQuery({
+    queryKey: queryKeys.broadcasts,
+    queryFn: () => api.broadcasts(),
+  });
+  const testGroupsQuery = useQuery({
+    queryKey: queryKeys.broadcastTestGroups,
+    queryFn: () => api.broadcastTestGroups(),
+  });
+  const items = broadcastsQuery.data ?? [];
+  const testGroups = testGroupsQuery.data ?? [];
   const [testGroupId, setTestGroupId] = useState("");
   const [testGroupTitle, setTestGroupTitle] = useState("");
   const [testGroupUsers, setTestGroupUsers] = useState("");
@@ -29,8 +36,6 @@ export function BroadcastManager() {
   const [targetEventId, setTargetEventId] = useState("");
   const [targetOccurrenceId, setTargetOccurrenceId] = useState("");
   const [username, setUsername] = useState("");
-  const [targets, setTargets] = useState<Awaited<ReturnType<typeof api.broadcastTargets>>>();
-  const [targetsError, setTargetsError] = useState(false);
   const [message, setMessage] = useState("");
   const [scheduledAt, setScheduledAt] = useState(localValue(1));
   const [sendImmediately, setSendImmediately] = useState(false);
@@ -39,6 +44,13 @@ export function BroadcastManager() {
   const studentSegment = audience === "student_segment";
   const personal = audience === "personal_username";
   const targeted = studentSegment || personal;
+  const targetsQuery = useQuery({
+    queryKey: queryKeys.broadcastTargets,
+    queryFn: () => api.broadcastTargets(),
+    enabled: studentSegment,
+  });
+  const targets = targetsQuery.data;
+  const targetsError = targetsQuery.isError;
   const normalizedUsername = username.trim().replace(/^@/, "").toLowerCase();
   const targetEvent = targets?.events.find((event) => String(event.id) === targetEventId);
   const clubFilters: Record<string, string | number> = club.startsWith("bot:")
@@ -56,24 +68,10 @@ export function BroadcastManager() {
   const [confirmImmediate, setConfirmImmediate] = useState(false);
   const [preview, setPreview] = useState<BroadcastPreview>();
   const [busy, setBusy] = useState(false);
-  const load = () =>
-    void Promise.all([api.broadcasts(), api.broadcastTestGroups()]).then(
-      ([broadcasts, groups]) => {
-        setItems(broadcasts);
-        setTestGroups(groups);
-      },
-    );
-  useEffect(load, []);
-  useEffect(() => {
-    if (!studentSegment || targets) return;
-    let active = true;
-    setTargetsError(false);
-    void api.broadcastTargets().then(
-      (data) => { if (active) setTargets(data); },
-      () => { if (active) setTargetsError(true); },
-    );
-    return () => { active = false; };
-  }, [studentSegment, targets]);
+  const load = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.broadcasts });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.broadcastTestGroups });
+  };
   const resetPreview = () => {
     setPreview(undefined);
     setConfirmImmediate(false);
