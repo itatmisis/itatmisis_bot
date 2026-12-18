@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from community.feedback import FeedbackCreate
+from community.feedback import EventFeedbackRatings, FeedbackCreate
 from community.models import AuthenticatedUser, RoleAssignment
 from repositories.community.feedback import PostgresFeedbackRepository
 from web.routes.feedback import require_feedback_permission, router
@@ -90,12 +90,30 @@ class FeedbackRepositoryTests(unittest.IsolatedAsyncioTestCase):
         arguments = pool.fetchrow.await_args.args
         self.assertEqual(
             arguments[1:],
-            (1, 42, "bug_report", "Карточка не открывается", None, None, None, None),
+            (1, 42, "bug_report", "Карточка не открывается", None, None, None, None, None),
         )
         self.assertEqual(result.user_id, 42)
         self.assertEqual(result.feedback_type, "bug_report")
         self.assertIsNone(result.event_id)
         self.assertIsNone(result.overall_rating)
+
+    async def test_create_stores_ten_point_recommendation(self) -> None:
+        pool = AsyncMock()
+        pool.fetchrow.return_value = feedback_row(
+            event_id=319, feedback_type="feedback", source="mini_app_event",
+            overall_rating=5, organization_rating=4, usefulness_rating=3,
+            recommendation_rating=10,
+        )
+        repository = PostgresFeedbackRepository(pool)
+        result = await repository.create(
+            user_id=42, feedback_type="feedback", message="", event_id=319,
+            ratings=EventFeedbackRatings(
+                overall_rating=5, organization_rating=4, usefulness_rating=3,
+                recommendation_rating=10,
+            ),
+        )
+        self.assertEqual(pool.fetchrow.await_args.args[-4:], (5, 4, 3, 10))
+        self.assertEqual(result.recommendation_rating, 10)
 
     async def test_review_records_actor_and_resolution(self) -> None:
         pool = AsyncMock()

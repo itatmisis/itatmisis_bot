@@ -27,10 +27,10 @@ export function CatalogPicker({ campaign, kind, items, value, loaded, error, bus
   const label = course ? 'Предмет и преподаватель' : sportOnly ? 'Соревнование по спортивному программированию' : 'Соревнование';
   const placeholder = course ? 'Выберите предмет' : 'Выберите соревнование';
   return <div className="ac-catalog-picker">
-    <Field label={label}>
+    <Field label={label} hint={course ? 'Выберите свой предмет текущего семестра и преподавателя. Если нужного варианта нет в списке, нажмите «Добавить предмет и преподавателя»' : undefined}>
       <select ref={select} required disabled={busy} value={value} onChange={event => { setSaved(undefined); onSelect(event.target.value); }}>
         <option value="">{items.length ? placeholder : error ? 'Список недоступен' : loaded ? 'Список пока пуст' : 'Загружаем список…'}</option>
-        {items.map(item => <option key={item.id} value={item.id}>{item.data.name} · {course ? item.data.teacher : dateLabel(item.data.held_on)}{course && item.data.restricted ? ' · есть ограничения' : ''}{course && !item.verified ? ' · проверяется' : ''}</option>)}
+        {items.map(item => <option key={item.id} value={item.id}>{item.data.name} · {course ? item.data.teacher : dateLabel(item.data.held_on)}{course && item.data.restricted ? ' · есть ограничения' : ''}</option>)}
       </select>
     </Field>
     {error && <Notice error>{error} <button type="button" className="ac-secondary" onClick={() => onRetry()}>Загрузить список ещё раз</button></Notice>}

@@ -800,6 +800,7 @@ export interface EventFeedbackRatings {
   overall_rating: number;
   organization_rating: number;
   usefulness_rating: number;
+  recommendation_rating: number;
 }
 
 export interface UserFeedback {
@@ -815,6 +816,7 @@ export interface UserFeedback {
   overall_rating: number | null;
   organization_rating: number | null;
   usefulness_rating: number | null;
+  recommendation_rating: number | null;
   source: "mini_app_profile" | "mini_app_event";
   status: "new" | "in_progress" | "resolved" | "closed";
   handled_by: number | null;

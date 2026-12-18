@@ -75,11 +75,11 @@ class PostgresFeedbackRepository:
             """
             INSERT INTO user_feedback (
                 community_id, user_id, feedback_type, message, event_id, source,
-                overall_rating, organization_rating, usefulness_rating
+                overall_rating, organization_rating, usefulness_rating, recommendation_rating
             )
             VALUES ($1, $2, $3, $4, $5,
                     CASE WHEN $5::bigint IS NULL THEN 'mini_app_profile' ELSE 'mini_app_event' END,
-                    $6, $7, $8)
+                    $6, $7, $8, $9)
             RETURNING *, NULL::text AS user_name, NULL::text AS username,
                       NULL::text AS event_title
             """,
@@ -91,6 +91,7 @@ class PostgresFeedbackRepository:
             ratings.overall_rating if ratings else None,
             ratings.organization_rating if ratings else None,
             ratings.usefulness_rating if ratings else None,
+            ratings.recommendation_rating if ratings else None,
         )
         return FeedbackView(**dict(row))
 

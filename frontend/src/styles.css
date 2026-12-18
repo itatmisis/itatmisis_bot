@@ -1316,8 +1316,6 @@ a.showcase-card { color: inherit; text-decoration: none; -webkit-tap-highlight-c
 .event-awards .confirm-panel__actions .primary { width: auto; }
 
 /* Feedback opened from a shared event link keeps the event context above the form. */
-.event-dialog--feedback .sheet > h2 { max-width: none; font-size: clamp(1.45rem, 5.6vw, 2.15rem); line-height: 1.12; letter-spacing: -.025em; }
-.event-dialog--feedback .event-detail__date { clear: both; flex-wrap: wrap; font-size: .86rem; }
 .event-feedback__eyebrow { display: block; padding-right: 54px; margin-bottom: 10px; }
 .event-feedback.feedback-card { margin-top: 20px; }
 .event-feedback h3 { margin: 0 0 5px; font-size: 1.1rem; line-height: 1.25; }
@@ -1333,3 +1331,14 @@ a.showcase-card { color: inherit; text-decoration: none; -webkit-tap-highlight-c
 .event-feedback__details-button, .event-feedback__open-button { width: 100%; margin-top: 16px; }
 .event-feedback__success { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
 .event-feedback__success > svg { color: var(--accent); }
+
+.event-feedback__stars.feedback-scale { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 6px; margin-top: 8px; }
+.feedback-scale label span { font-size: 1rem; border: 1px solid currentColor; }
+.feedback-scale input:checked + span { background: var(--accent); color: white; font-weight: 700; }
+.feedback-event { display: flex; align-items: center; gap: 12px; margin: 16px 0; }
+.feedback-event > img { flex: none; width: min(30%, 112px); aspect-ratio: 4/3; object-fit: cover; border-radius: 10px; }
+.feedback-event > div { min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.event-dialog .feedback-event h2 { margin: 0; max-width: none; font-size: 1.05rem; line-height: 1.2; }
+.feedback-event time, .feedback-event span { color: var(--muted); font-size: .85rem; line-height: 1.3; }
+.feedback-event span { display: flex; align-items: center; gap: 4px; }
+.feedback-event svg { width: 14px; height: 14px; flex: none; }

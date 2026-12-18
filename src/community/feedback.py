@@ -20,6 +20,7 @@ Rating = Annotated[int, Field(strict=True, ge=1, le=5)]
 class EventFeedbackRatings(BaseModel):
     overall_rating: Rating
     organization_rating: Rating
+    recommendation_rating: Annotated[int, Field(strict=True, ge=1, le=10)] | None = None
     usefulness_rating: Rating
 
 
@@ -60,6 +61,7 @@ class FeedbackView(BaseModel):
     message: str
     overall_rating: Rating | None = None
     organization_rating: Rating | None = None
+    recommendation_rating: Annotated[int, Field(strict=True, ge=1, le=10)] | None = None
     usefulness_rating: Rating | None = None
     source: Literal["mini_app_profile", "mini_app_event"]
     status: FeedbackStatus

@@ -562,12 +562,23 @@ function EventDialog({
       <div className="sheet sheet--with-tabbar">
         <div className="sheet__handle" aria-hidden="true" />
         <button className="icon-button sheet__close" onClick={onClose} type="button" aria-label="Закрыть"><Icon name="close" /></button>
-        {!feedbackOpen && event.cover_image_url && <img className="event-detail__cover" src={event.cover_image_url} alt="" decoding="async" />}
-        {feedbackOpen && <span className="eyebrow event-feedback__eyebrow">Обратная связь</span>}
-        <div className="event-detail__date"><span>{feedbackOpen && occurrence
-          ? new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Moscow" }).format(new Date(occurrence.starts_at))
-          : formatEventDate(occurrence?.starts_at)}</span><strong>{formatEventTime(occurrence?.starts_at)}{feedbackOpen && occurrence?.ends_at ? `–${formatEventTime(occurrence.ends_at)} мск` : ""}</strong></div>
-        <h2 id="event-dialog-title">{event.title}</h2>
+        {feedbackOpen ? <>
+          <span className="eyebrow event-feedback__eyebrow">Обратная связь</span>
+          <div className="feedback-event">
+            {event.cover_image_url && <img src={event.cover_image_url} alt="" decoding="async" />}
+            <div>
+              <h2 id="event-dialog-title">{event.title}</h2>
+              {occurrence && <time dateTime={occurrence.starts_at}>{new Intl.DateTimeFormat("ru-RU", {
+                day: "numeric", month: "long", timeZone: "Europe/Moscow"
+              }).format(new Date(occurrence.starts_at))}</time>}
+              {occurrence?.place_name && <span><Icon name="location" />{occurrence.place_name}</span>}
+            </div>
+          </div>
+        </> : <>
+          {event.cover_image_url && <img className="event-detail__cover" src={event.cover_image_url} alt="" decoding="async" />}
+          <div className="event-detail__date"><span>{formatEventDate(occurrence?.starts_at)}</span><strong>{formatEventTime(occurrence?.starts_at)}</strong></div>
+          <h2 id="event-dialog-title">{event.title}</h2>
+        </>}
         <div hidden={!feedbackOpen}><EventFeedbackForm key={event.id} event={event} /></div>
         {feedbackOpen ? <button className="secondary event-feedback__details-button" type="button" onClick={() => setFeedbackOpen(false)}>Подробнее о мероприятии</button>
           : feedbackAvailable && <button className="primary event-feedback__open-button" type="button" onClick={() => setFeedbackOpen(true)}><Icon name="send" />Оставить отзыв о мероприятии</button>}

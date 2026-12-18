@@ -13,7 +13,7 @@ const ratingQuestions = [
 export function EventFeedbackForm({ event }: { event: EventDetails }) {
   const [message, setMessage] = useState("");
   const [ratings, setRatings] = useState<EventFeedbackRatings>({
-    overall_rating: 0, organization_rating: 0, usefulness_rating: 0,
+    overall_rating: 0, organization_rating: 0, usefulness_rating: 0, recommendation_rating: 0,
   });
   const ready = Object.values(ratings).every((rating) => rating > 0)
     && (message.trim().length === 0 || message.trim().length >= 3);
@@ -59,7 +59,7 @@ export function EventFeedbackForm({ event }: { event: EventDetails }) {
     </div> : <>
       <div className="feedback-card__intro"><span className="feedback-card__icon"><Icon name="send" /></span>
         <div><h3 id={`event-feedback-title-${event.id}`}>Отзыв об этом мероприятии</h3>
-          <p>Поставьте оценки от 1 (низкая) до 5 (высокая). Отзыв получат организаторы встречи.</p></div>
+          <p>Поставьте первые три оценки от 1 (низкая) до 5 (высокая). Отзыв получат организаторы встречи.</p></div>
       </div>
       <form className="feedback-form" onSubmit={(submitEvent) => void submit(submitEvent)}>
         {ratingQuestions.map(([key, label]) => (
@@ -85,6 +85,20 @@ export function EventFeedbackForm({ event }: { event: EventDetails }) {
           placeholder="Что запомнилось? Чего не хватило?" />
           <small>{message.length} / 4000</small>
         </label>
+        <fieldset className="event-feedback__rating" disabled={busy}>
+          <legend>Порекомендуете ли вы другу прийти на это мероприятие в следующий раз?</legend>
+          <small>1 — точно нет, 10 — точно да</small>
+          <div className="event-feedback__stars feedback-scale">
+            {[1,2,3,4,5,6,7,8,9,10].map(value => (
+              <label key={value}>
+                <input type="radio" required name="recommendation_rating" value={value}
+                  checked={ratings.recommendation_rating === value}
+                  onChange={() => setRatings(previous => ({ ...previous, recommendation_rating: value }))} />
+                <span>{value}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         {error && <p className="form-message error-text" role="alert">{error}</p>}
         <button className="primary" disabled={busy || !ready} type="submit">
           <Icon name="send" />{busy ? "Отправляем…" : "Отправить отзыв"}
