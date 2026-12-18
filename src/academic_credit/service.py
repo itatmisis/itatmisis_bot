@@ -456,6 +456,15 @@ class CreditService:
             await self.campaign(campaign_id, db, True)
             if catalog_id or verified:
                 await self.require_staff(user, db, admin=True)
+            else:
+                access_info = await self.access(user, db)
+                role_name = (
+                    access_info.get("role")
+                    if isinstance(access_info, dict)
+                    else getattr(access_info, "role", access_info)
+                )
+                if role_name not in ("administrator", "reviewer"):
+                    data["website"] = ""
             if catalog_id:
                 old = rowdict(
                     await db.fetchrow(

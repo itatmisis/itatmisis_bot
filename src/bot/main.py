@@ -382,6 +382,12 @@ async def main() -> None:
             min_size=settings.postgres_pool_min_size,
             max_size=settings.postgres_pool_max_size,
             command_timeout=settings.postgres_command_timeout,
+            server_settings={
+                "application_name": "itam-bot",
+                "lock_timeout": "5000",
+                "idle_in_transaction_session_timeout": "15000",
+                "jit": "off",
+            },
         )
     except Exception as error:
         _log_dependency_failure("postgres", "connect", dependency_started_at, error)

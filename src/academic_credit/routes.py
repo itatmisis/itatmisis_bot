@@ -13,6 +13,7 @@ from pydantic import Field
 
 from academic_credit.exports import ExportRequest, request_export
 from academic_credit.files import MAX_FILE_BYTES, file_path, upload
+from web.security import request_identity
 from academic_credit.imports import (
     ImportCommit,
     commit as commit_import,
@@ -83,7 +84,12 @@ async def limited_body(request, limit):
 @router.post("/login")
 async def login(request: Request):
     # No authentication is possible yet; bound challenge creation per address.
-    address = request.client.host if request.client else "unknown"
+    trusted_proxies_fn = getattr(request.app.state.settings, "trusted_proxies", None)
+    address = (
+        request_identity(request, trusted_proxies_fn())
+        if callable(trusted_proxies_fn)
+        else (request.client.host if request.client else "unknown")
+    )
     count = await request.app.state.local_rate_limiter.increment(
         "credit-login:" + address, 300
     )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from html import escape
+import re
 from typing import Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
@@ -12,6 +13,9 @@ from repositories.broadcasts import BroadcastRepositoryPostgres
 from services.audit import AdminAuditService
 
 
+_SAFE_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+
+
 class NotificationOccurrence(BaseModel):
     id: int
     event_id: int
@@ -19,9 +23,36 @@ class NotificationOccurrence(BaseModel):
     title: str
     starts_at: datetime
     place_name: str
+    online_url: str | None = None
     status: str
     change_note: str | None = None
     updated_at: datetime
+
+
+def _normalize_http_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    candidate = raw.strip()
+    if not candidate:
+        return None
+    if candidate.lower().startswith(("http://", "https://")) and not any(
+        ch.isspace() for ch in candidate
+    ):
+        return candidate
+    return None
+
+
+def _extract_stream_url(occurrence: NotificationOccurrence) -> str | None:
+    direct = _normalize_http_url(occurrence.online_url)
+    if direct is not None:
+        return direct
+    if occurrence.place_name:
+        match = _SAFE_URL_RE.search(occurrence.place_name)
+        if match:
+            cleaned = match.group(0).rstrip(".,);:!?]")
+            if cleaned.lower().startswith(("http://", "https://")):
+                return cleaned
+    return None
 
 
 class NotificationRepository(Protocol):
@@ -182,10 +213,17 @@ class CommunityNotificationService:
                 continue
             minutes = int(offset.total_seconds() // 60)
             delivery_id = self._reminder_id(occurrence_id, user_id, minutes)
+            stream_url = _extract_stream_url(occurrence)
+            stream_line = (
+                f'Трансляция: <a href="{escape(stream_url, quote=True)}">подключиться</a>\n'
+                if stream_url
+                else ""
+            )
             message = (
                 f"⏰ <b>{escape(occurrence.title)}</b>\n"
                 f"Начало: {local_starts_at:%d.%m.%Y %H:%M}\n"
-                f"Место: {escape(occurrence.place_name or 'будет уточнено')}\n\n"
+                f"Место: {escape(occurrence.place_name or 'будет уточнено')}\n"
+                f"{stream_line}\n"
                 f'<a href="{escape(self._event_url(occurrence.event_id, delivery_id=delivery_id, content=f"reminder_{minutes}m"), quote=True)}">'
                 "Открыть событие</a>"
             )
