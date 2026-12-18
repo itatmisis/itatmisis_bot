@@ -350,7 +350,7 @@ class BroadcastService:
                 ).lower(),
             )
             semaphore = asyncio.Semaphore(self.concurrency)
-            await asyncio.gather(
+            batch_results = await asyncio.gather(
                 *(
                     self._deliver(
                         broadcast_id,
@@ -361,8 +361,15 @@ class BroadcastService:
                         semaphore,
                     )
                     for delivery in deliveries
-                )
+                ),
+                return_exceptions=True,
             )
+            for item_result in batch_results:
+                if isinstance(item_result, Exception):
+                    log.warning(
+                        "event=broadcast_delivery outcome=unexpected_error error_type=%s",
+                        type(item_result).__name__,
+                    )
 
         sent_count, failed_count = await self.repository.finish(
             broadcast_id, self.max_delivery_attempts

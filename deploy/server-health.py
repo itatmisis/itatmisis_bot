@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import time
 from urllib.parse import urljoin, urlsplit
@@ -723,6 +725,77 @@ def apply_info_asset_alert(checks):
         check["message"] += "; CMS frontend assets failed"
 
 
+def tls_certificate_probe(
+    hostname: str = "itatmisis.ru",
+    port: int = 443,
+    warn_days: int = 14,
+    timeout: int = 8,
+    now: float | int | datetime | None = None,
+    _fetch_not_after=None,
+) -> dict:
+    """Check peer TLS certificate expiry so renewals fail loudly before outage."""
+    if now is None:
+        now_ts = datetime.now(timezone.utc).timestamp()
+    elif isinstance(now, datetime):
+        if now.tzinfo is None:
+            now_ts = now.replace(tzinfo=timezone.utc).timestamp()
+        else:
+            now_ts = now.timestamp()
+    else:
+        now_ts = float(now)
+
+    try:
+        if _fetch_not_after is not None:
+            not_after_raw = _fetch_not_after(hostname, port, timeout)
+        else:
+            context = ssl.create_default_context()
+            with socket.create_connection((hostname, port), timeout=timeout) as sock:
+                with context.wrap_socket(sock, server_hostname=hostname) as tls_sock:
+                    cert = tls_sock.getpeercert()
+            not_after_raw = (cert or {}).get("notAfter")
+            if not not_after_raw:
+                raise ssl.SSLError("Missing notAfter in peer certificate")
+
+        if isinstance(not_after_raw, str):
+            not_after_ts = float(ssl.cert_time_to_seconds(not_after_raw))
+        elif isinstance(not_after_raw, datetime):
+            if not_after_raw.tzinfo is None:
+                not_after_ts = not_after_raw.replace(tzinfo=timezone.utc).timestamp()
+            else:
+                not_after_ts = not_after_raw.timestamp()
+        else:
+            not_after_ts = float(not_after_raw)
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        return result(False, f"TLS probe failed: {type(exc).__name__}", hostname=hostname)
+
+    days_remaining = int((not_after_ts - now_ts) // 86400)
+    not_after_iso = datetime.fromtimestamp(not_after_ts, tz=timezone.utc).isoformat()
+
+    if days_remaining < 0:
+        return result(
+            False,
+            "TLS certificate expired",
+            hostname=hostname,
+            days_remaining=days_remaining,
+            not_after=not_after_iso,
+        )
+    if days_remaining < warn_days:
+        return result(
+            False,
+            f"TLS certificate expires in {days_remaining}d (< {warn_days}d)",
+            hostname=hostname,
+            days_remaining=days_remaining,
+            not_after=not_after_iso,
+        )
+    return result(
+        True,
+        "TLS certificate valid",
+        hostname=hostname,
+        days_remaining=days_remaining,
+        not_after=not_after_iso,
+    )
+
+
 def collect(config, previous):
     now = time.time()
     checks = {}
@@ -752,6 +825,11 @@ def collect(config, previous):
         snapshots.get("system", {})
     )
     checks["community_http"] = community_nginx_probe(now)
+    checks["tls_certificate"] = tls_certificate_probe(
+        hostname=config.get("tls_hostname", "itatmisis.ru"),
+        warn_days=int(config.get("tls_warn_days", 14)),
+        now=now,
+    )
 
     _apply_community_alert_ownership(
         checks, mini_app_problems, config.get("dedicated_community_alerts", False)

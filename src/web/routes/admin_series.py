@@ -171,7 +171,11 @@ async def publish_series_program(
     if not has_permission(
         user,
         "events.write",
-        ResourceScope(community_id=current.community_id, series_id=series_id),
+        ResourceScope(
+            community_id=current.community_id,
+            club_id=current.attribution.lead_club_id,
+            series_id=series_id,
+        ),
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     try:

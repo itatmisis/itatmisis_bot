@@ -60,9 +60,24 @@ class CreditService:
         )
 
     async def access(self, user, db=None) -> dict | None:
+        conn = db or self.pool
         if any(role.role == "external_consultant" for role in user.roles):
             return None
-        if self.owner(user):
+        is_owner = self.owner(user)
+        if not user.roles:
+            db_roles = await conn.fetch(
+                """
+                SELECT role, scope_type
+                FROM community_role_assignments
+                WHERE user_id = $1 AND role IN ('external_consultant', 'owner')
+                """,
+                user.id,
+            )
+            if any(row["role"] == "external_consultant" for row in db_roles):
+                return None
+            if any(row["role"] == "owner" and row["scope_type"] == "platform" for row in db_roles):
+                is_owner = True
+        if is_owner:
             return {
                 "user_id": user.id,
                 "role": "administrator",
@@ -73,7 +88,7 @@ class CreditService:
                 "can_download": True,
                 "owner": True,
             }
-        value = await (db or self.pool).fetchrow(
+        value = await conn.fetchrow(
             "SELECT * FROM ac_access WHERE user_id=$1", user.id
         )
         return dict(value) if value else None
@@ -441,6 +456,15 @@ class CreditService:
             await self.campaign(campaign_id, db, True)
             if catalog_id or verified:
                 await self.require_staff(user, db, admin=True)
+            else:
+                access_info = await self.access(user, db)
+                role_name = (
+                    access_info.get("role")
+                    if isinstance(access_info, dict)
+                    else getattr(access_info, "role", access_info)
+                )
+                if role_name not in ("administrator", "reviewer"):
+                    data["website"] = ""
             if catalog_id:
                 old = rowdict(
                     await db.fetchrow(

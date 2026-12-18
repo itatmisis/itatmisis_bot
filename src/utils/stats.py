@@ -28,12 +28,15 @@ async def users_table(admin_id: int, users: list[TelegramUser]):
         "skills",
         "mentor_status",
         "company",
+        "is_alumni",
+        "public_name",
     ]
 
     async with aiofiles.open(filename, "w", encoding="utf-8-sig") as file:
         writer = csv.DictWriter(
             file,
             fieldnames,
+            extrasaction="ignore",
         )
         await writer.writeheader()
         for u in users:

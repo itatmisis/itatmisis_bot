@@ -46,6 +46,8 @@ jobs:
           python -m pip install -r requirements/dev.txt
       - name: Run backend unit tests
         run: python -m pytest -q tests
+      - name: Lint Python with ruff
+        run: python -m ruff check src tests scripts
       - name: Compile Python sources
         run: python -m compileall -q src scripts tests integration_tests
       - name: Type-check asynchronous database layer

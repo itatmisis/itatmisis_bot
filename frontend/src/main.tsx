@@ -1,7 +1,9 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClientProvider } from "@tanstack/react-query";
 
 import App from "./App";
+import { appQueryClient } from "./queryClient";
 import { completeBoot, markBoot, recoverBoot, retryBoot, setBootVersion, stageBoot } from "./boot";
 import "./styles.css";
 import "./deslop.css";
@@ -65,7 +67,11 @@ window.addEventListener("vite:preloadError", (event) => {
 function renderApp(): void {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <RootErrorBoundary><App /></RootErrorBoundary>
+      <RootErrorBoundary>
+        <QueryClientProvider client={appQueryClient}>
+          <App />
+        </QueryClientProvider>
+      </RootErrorBoundary>
     </StrictMode>
   );
 }
