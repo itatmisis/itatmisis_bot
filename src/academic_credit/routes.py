@@ -13,7 +13,7 @@ from pydantic import Field
 
 from academic_credit.exports import ExportRequest, request_export
 from academic_credit.files import MAX_FILE_BYTES, file_path, upload
-from web.security import request_identity
+from web.rate_limit import request_identity
 from academic_credit.imports import (
     ImportCommit,
     commit as commit_import,
