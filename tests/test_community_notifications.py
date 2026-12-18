@@ -184,7 +184,7 @@ class CommunityNotificationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         message = str(self.queue.enqueued[0]["message"])
-        self.assertIn("Привет!<br>Попробуй ещё раз &lt;позже&gt;", message)
+        self.assertIn("Привет!\nПопробуй ещё раз &lt;позже&gt;", message)
         self.assertIn("Открыть событие", message)
         self.assertNotIn("<позже>", message)
 

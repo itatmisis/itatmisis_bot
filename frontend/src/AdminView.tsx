@@ -58,7 +58,7 @@ import type {
   AchievementDefinition,
   AchievementLevel,
 } from "./types";
-import { telegram } from "./telegram";
+import { confirmAction, telegram } from "./telegram";
 import {
   BrandLogo,
   EmptyState,
@@ -6084,12 +6084,7 @@ function AnalyticsPanel({ campaigns }: { campaigns: Campaign[] }) {
       club_role: clubFilter ? clubRoleFilter : undefined,
       partner_id: partnerFilter || undefined,
     });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `itam-analytics-${campaignId || "all"}.csv`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    await saveBlob(blob, `itam-analytics-${campaignId || "all"}.csv`);
   };
   const percent = (value: number | null) =>
     value === null ? "—" : `${value}%`;
@@ -11717,14 +11712,12 @@ function RolesManager({
           ? Number(scopeId) || undefined
           : undefined;
       const blob = await api.roleExport(useScope, useScopeId);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filtered
-        ? `itam-roles-${scopeType}-${useScopeId || "all"}.csv`
-        : "itam-roles-all.csv";
-      anchor.click();
-      URL.revokeObjectURL(url);
+      await saveBlob(
+        blob,
+        filtered
+          ? `itam-roles-${scopeType}-${useScopeId || "all"}.csv`
+          : "itam-roles-all.csv",
+      );
     } catch (reason) {
       setMessage(
         reason instanceof Error ? reason.message : "Не удалось выгрузить роли",
@@ -12581,9 +12574,9 @@ function OnboardingManager({
   const publishProgram = async () => {
     if (
       !dashboard.campaign_id ||
-      !window.confirm(
+      !(await confirmAction(
         "Опубликовать все черновики стоек? После этого они появятся в общей афише.",
-      )
+      ))
     )
       return;
     setBusy(true);

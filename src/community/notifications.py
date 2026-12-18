@@ -411,7 +411,7 @@ class CommunityNotificationService:
                 "Спасибо за интерес к мероприятию. Следи за афишей — "
                 "впереди будут новые возможности."
             )
-            message = f'{escape(body).replace(chr(10), "<br>")}\n\n<a href="{event_link}">Открыть событие</a>'
+            message = f'{escape(body)}\n\n<a href="{event_link}">Открыть событие</a>'
         else:
             message = (
                 f"{label}: <b>{escape(title)}</b>\n\n"

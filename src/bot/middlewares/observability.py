@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -83,6 +84,7 @@ class BotObservabilityMiddleware(BaseMiddleware):
         started_at = time.monotonic()
         with correlation_scope("upd") as correlation_id:
             data["observability_correlation_id"] = correlation_id
+            error_token = _handled_update_error.set(None)
             log.info(
                 "event=bot_update stage=start update_kind=%s action=%s",
                 update_kind,
@@ -116,16 +118,38 @@ class BotObservabilityMiddleware(BaseMiddleware):
                 raise
             else:
                 duration_ms = max(0, round((time.monotonic() - started_at) * 1000))
-                log.info(
-                    "event=bot_update stage=finish outcome=success "
-                    "update_kind=%s action=%s duration_ms=%s",
-                    update_kind,
-                    action,
-                    duration_ms,
-                )
+                handled_error = _handled_update_error.get()
+                if handled_error is not None:
+                    error_type, location = error_fields(handled_error)
+                    log.error(
+                        "event=bot_update stage=finish outcome=failure "
+                        "update_kind=%s action=%s duration_ms=%s "
+                        "error_type=%s error_location=%s",
+                        update_kind,
+                        action,
+                        duration_ms,
+                        error_type,
+                        location,
+                    )
+                else:
+                    log.info(
+                        "event=bot_update stage=finish outcome=success "
+                        "update_kind=%s action=%s duration_ms=%s",
+                        update_kind,
+                        action,
+                        duration_ms,
+                    )
                 return result
+            finally:
+                _handled_update_error.reset(error_token)
 
 
-async def mark_update_error_handled(_event: types.ErrorEvent) -> bool:
-    """Prevent aiogram from emitting a second unsafe exception traceback."""
+_handled_update_error: ContextVar[Exception | None] = ContextVar(
+    "bot_handled_update_error", default=None
+)
+
+
+async def mark_update_error_handled(event: types.ErrorEvent) -> bool:
+    """Record handler exceptions for observability without leaking raw tracebacks."""
+    _handled_update_error.set(event.exception)
     return True

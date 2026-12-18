@@ -20,6 +20,7 @@ export interface TelegramWebApp {
     callback?: (accepted: boolean) => void,
   ): void;
   showAlert(message: string, callback?: () => void): void;
+  showConfirm?(message: string, callback?: (confirmed: boolean) => void): void;
   isVersionAtLeast?(version: string): boolean;
   showScanQrPopup(
     params: { text?: string },
@@ -69,6 +70,20 @@ export function hapticImpact(style: "light" | "medium" | "heavy" = "light"): voi
 
 export function hapticSelection(): void {
   if (telegramSupports("6.1")) telegram()?.HapticFeedback?.selectionChanged?.();
+}
+
+export function confirmAction(message: string): Promise<boolean> {
+  const webApp = telegram();
+  if (webApp?.initData && webApp.showConfirm && telegramSupports("6.2", webApp)) {
+    return new Promise<boolean>((resolve) => {
+      try {
+        webApp.showConfirm!(message, (confirmed) => resolve(Boolean(confirmed)));
+      } catch {
+        resolve(window.confirm(message));
+      }
+    });
+  }
+  return Promise.resolve(window.confirm(message));
 }
 
 export function launchCheckInToken(): string | undefined {
