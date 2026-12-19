@@ -4,7 +4,7 @@ import { ApplicationFormBuilder } from "../ApplicationFormBuilder";
 import { localValue } from "./helpers";
 import type { ApplicationFormField, AttributionCatalog, Campaign, EventSummary, Series } from "../types";
 import { Icon, SectionHeading, StatusPill } from "../ui";
-import { AttributionFields, ImageUploadField, slugify } from "./shared";
+import { AttributionFields, ImageUploadField, slugify, useUnsavedChangesGuard } from "./shared";
 
 export function EventCreator({
   campaigns,
@@ -58,6 +58,10 @@ export function EventCreator({
   const [partnerIds, setPartnerIds] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
+  const isDirty = Boolean(
+    title.trim() || summary.trim() || description.trim() || place.trim() || applicationForm.length > 0,
+  );
+  useUnsavedChangesGuard(isDirty && !busy);
 
   useEffect(() => {
     void api

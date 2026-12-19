@@ -30,6 +30,11 @@ ANALYTICS_EVENT_NAMES = frozenset(
         "team_interest_submitted",
         "mini_app_performance",
         "mini_app_web_vital",
+        "academic_credit_opened",
+        "academic_credit_submitted",
+        "academic_credit_selection_submitted",
+        "consent_accepted",
+        "admin_error",
         "bot_started",
         "bot_command_used",
         "bot_button_clicked",
@@ -69,6 +74,9 @@ ALLOWED_PROPERTIES = frozenset(
         "metric_value",
         "metric_rating",
         "navigation_type",
+        "channel",
+        "section",
+        "status_code",
     }
 )
 SAFE_CODE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")

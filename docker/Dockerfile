@@ -44,6 +44,8 @@ RUN pip3 uninstall --yes pip setuptools wheel
 COPY src /code/src
 COPY translations /code/translations
 COPY scripts /code/scripts
+COPY alembic.ini /code/alembic.ini
+COPY postgres/alembic /code/postgres/alembic
 COPY postgres/migrations /code/postgres/migrations
 COPY --from=frontend-build /frontend/dist /code/frontend/dist
 

@@ -1,25 +1,61 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ConsultantView } from "./ConsultantView";
-import { api } from "./api";
-import { BroadcastManager } from "./admin/BroadcastManager";
-import { CoworkingManager } from "./admin/CoworkingManager";
-import { PrivacyManager } from "./admin/PrivacyManager";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError } from "./api";
 import type { Campaign, EventSummary, Series, User } from "./types";
 import { telegram } from "./telegram";
-import { Icon, type IconName } from "./ui";
+import { Icon, LoadingState, type IconName } from "./ui";
 import { userCan } from "./admin/shared";
-import { OrganizerPanel } from "./admin/OrganizerPanel";
-import { ApplicationsManager } from "./admin/ApplicationsManager";
-import { EventsManager } from "./admin/EventsManager";
-import { EventWorkspace } from "./admin/EventWorkspace";
-import { AnalyticsPanel } from "./admin/AnalyticsPanel";
-import { MentoringManager } from "./admin/MentoringManager";
-import { AchievementsManager } from "./admin/AchievementsManager";
-import { CourseWorkspace } from "./admin/CoursesDomain";
-import { ClubTeamsManager, ContentManager } from "./admin/ContentDomain";
-import { AttributionManager } from "./admin/AttributionManager";
-import { RolesManager } from "./admin/RolesManager";
-import { OnboardingManager } from "./admin/OnboardingManager";
+
+const ConsultantView = lazy(() =>
+  import("./ConsultantView").then((module) => ({ default: module.ConsultantView })),
+);
+const BroadcastManager = lazy(() =>
+  import("./admin/BroadcastManager").then((module) => ({ default: module.BroadcastManager })),
+);
+const CoworkingManager = lazy(() =>
+  import("./admin/CoworkingManager").then((module) => ({ default: module.CoworkingManager })),
+);
+const PrivacyManager = lazy(() =>
+  import("./admin/PrivacyManager").then((module) => ({ default: module.PrivacyManager })),
+);
+const OrganizerPanel = lazy(() =>
+  import("./admin/OrganizerPanel").then((module) => ({ default: module.OrganizerPanel })),
+);
+const ApplicationsManager = lazy(() =>
+  import("./admin/ApplicationsManager").then((module) => ({ default: module.ApplicationsManager })),
+);
+const EventsManager = lazy(() =>
+  import("./admin/EventsManager").then((module) => ({ default: module.EventsManager })),
+);
+const EventWorkspace = lazy(() =>
+  import("./admin/EventWorkspace").then((module) => ({ default: module.EventWorkspace })),
+);
+const AnalyticsPanel = lazy(() =>
+  import("./admin/AnalyticsPanel").then((module) => ({ default: module.AnalyticsPanel })),
+);
+const MentoringManager = lazy(() =>
+  import("./admin/MentoringManager").then((module) => ({ default: module.MentoringManager })),
+);
+const AchievementsManager = lazy(() =>
+  import("./admin/AchievementsManager").then((module) => ({ default: module.AchievementsManager })),
+);
+const CourseWorkspace = lazy(() =>
+  import("./admin/CoursesDomain").then((module) => ({ default: module.CourseWorkspace })),
+);
+const ClubTeamsManager = lazy(() =>
+  import("./admin/ContentDomain").then((module) => ({ default: module.ClubTeamsManager })),
+);
+const ContentManager = lazy(() =>
+  import("./admin/ContentDomain").then((module) => ({ default: module.ContentManager })),
+);
+const AttributionManager = lazy(() =>
+  import("./admin/AttributionManager").then((module) => ({ default: module.AttributionManager })),
+);
+const RolesManager = lazy(() =>
+  import("./admin/RolesManager").then((module) => ({ default: module.RolesManager })),
+);
+const OnboardingManager = lazy(() =>
+  import("./admin/OnboardingManager").then((module) => ({ default: module.OnboardingManager })),
+);
 
 type AdminSection =
   | "events"
@@ -123,7 +159,11 @@ const adminSectionMeta: Record<
 
 export function AdminView({ user }: { user: User }) {
   return user.roles.some(({ role }) => role === "external_consultant")
-    ? <ConsultantView />
+    ? (
+      <Suspense fallback={<LoadingState label="Загружаем кабинет…" />}>
+        <ConsultantView />
+      </Suspense>
+    )
     : <CommunityAdminView user={user} />;
 }
 
@@ -172,12 +212,22 @@ function CommunityAdminView({ user }: { user: User }) {
       if (campaignResult.status === "fulfilled")
         setCampaigns(campaignResult.value);
       if (seriesResult.status === "fulfilled") setSeries(seriesResult.value);
-      if (userCan(user, "eventsRead") && eventResult.status === "rejected")
+      if (userCan(user, "eventsRead") && eventResult.status === "rejected") {
+        const reason = eventResult.reason;
+        const statusCode = reason instanceof ApiError ? reason.status : undefined;
+        void api.track("admin_error", "admin_section", "events", {
+          properties: {
+            section: "events",
+            reason_code: statusCode ? `http_${statusCode}` : "load_failed",
+            ...(statusCode ? { status_code: statusCode } : {}),
+          },
+        }).catch(() => undefined);
         setError(
-          eventResult.reason instanceof Error
-            ? eventResult.reason.message
+          reason instanceof Error
+            ? reason.message
             : "Не удалось загрузить мероприятия",
         );
+      }
     });
   };
   useEffect(load, []);
@@ -417,6 +467,7 @@ function CommunityAdminView({ user }: { user: User }) {
           </div>
         </nav>
         <div className="admin-content">
+          <Suspense fallback={<LoadingState label="Загружаем раздел…" />}>
           {section === "events" && workspaceEvent && (
             <EventWorkspace
               key={workspaceEvent.id}
@@ -550,6 +601,7 @@ function CommunityAdminView({ user }: { user: User }) {
               series={series}
             />
           )}
+          </Suspense>
         </div>
       </div>
     </section>

@@ -7,6 +7,18 @@ import { formatDateTime, Icon, LoadingState } from "../ui";
 
 export const adminQrChallenge = (value: QrChallenge) => value;
 
+export function useUnsavedChangesGuard(dirty: boolean): void {
+  useEffect(() => {
+    if (!dirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [dirty]);
+}
+
 export function pluralizeRu(
   count: number,
   one: string,

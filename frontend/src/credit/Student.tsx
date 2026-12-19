@@ -1,3 +1,4 @@
+import { api as communityApi } from '../api';
 import { SelectionDashboard, TrialRecord } from './Selection';
 import { courseKey, selectionIsOpen, usedCourseKeys } from './selectionState';
 import { acceptsCompetition, achievementLabel, isParticipation } from './achievement';
@@ -121,7 +122,13 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
         fileInput.current?.focus();
         return;
       }
-      void action.run(async () => { const saved = await save(true); onDone(saved.id); });
+      void action.run(async () => {
+        const saved = await save(true);
+        void communityApi.track('academic_credit_submitted', 'academic_credit', saved.id, {
+          properties: { target_type: currentData.current.achievement_type || 'victory' }
+        }).catch(() => undefined);
+        onDone(saved.id);
+      });
     }}>
       <section className="ac-card ac-form-section">
         <h2>Соревнование и результат</h2>
@@ -203,7 +210,7 @@ export function SubjectForm({ campaign, parent, item, imported = false, trial = 
     setAccepted(false);
   }
   return <div className="ac-form-page ac-application"><header className="ac-application-header"><button className="ac-text-button" onClick={onCancel}>← Назад</button><h1>Выбрать предмет</h1><p>{parent.name} · {parent.data.competition?.name}</p></header>
-    <form className="ac-card ac-form" onSubmit={e => { e.preventDefault(); if (!course) return; void action.run(async () => { const saved = await api<RecordItem>(trial ? '/selection/trial/subjects' : '/subjects?imported=' + imported, { id, parent_id: parent.id, version: item?.version || 0, course_id: course.id, course_version: course.version, accepted_rules_version: campaign.rules_version, accepted_conditions: accepted, evidence, ...(trial && privateCourses.some(c => c.id === course.id) ? { proposed_course: course.data } : {}) }); onDone(saved.id); }); }}>
+    <form className="ac-card ac-form" onSubmit={e => { e.preventDefault(); if (!course) return; void action.run(async () => { const saved = await api<RecordItem>(trial ? '/selection/trial/subjects' : '/subjects?imported=' + imported, { id, parent_id: parent.id, version: item?.version || 0, course_id: course.id, course_version: course.version, accepted_rules_version: campaign.rules_version, accepted_conditions: accepted, evidence, ...(trial && privateCourses.some(c => c.id === course.id) ? { proposed_course: course.data } : {}) }); void communityApi.track('academic_credit_selection_submitted', 'academic_credit', saved.id, { properties: { target_type: trial ? 'trial' : 'subject' } }).catch(() => undefined); onDone(saved.id); }); }}>
       {parent.status === 'review' && <Notice>Комиссия рассмотрит предмет после подтверждения достижения</Notice>}
       <CatalogPicker campaign={campaign.id} kind="course" items={available} value={course?.id || ''} loaded={courses.loaded}
         error={courses.error} busy={action.busy} onRetry={courses.refresh} onSelect={selectCourse}

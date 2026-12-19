@@ -13,6 +13,7 @@ import { useLiveQr } from "./useLiveQr";
 import { createCheckInGuard, checkInErrorMessage } from "./checkIn";
 import { completeBoot, markBoot, retryBoot, stageBoot } from "./boot";
 import { isCurrentEvent } from "./eventSchedule";
+import { buildAppealOccurrenceOptions, filterOpportunitiesCourses } from "./studentHelpers";
 import { collectPerformanceProperties, runWhenIdle, startWebVitalsReporting } from "./performance";
 import { acquireTelegramBackButton, hapticImpact, hapticNotification, hapticSelection, launchApplicationEventId, launchArticleId, launchAttribution, launchCheckInToken, launchEventId, launchFeedbackEventId, parseScannedToken, telegram, telegramSupports } from "./telegram";
 import type {
@@ -876,8 +877,8 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
     (!section || article.section_slug === section)
     && (!normalizedQuery || `${article.title} ${article.summary}`.toLocaleLowerCase("ru-RU").includes(normalizedQuery))
   );
-  const showCourseCatalog = !query && (!section || section === "courses");
-  const courseCatalogVisible = showCourseCatalog && courseSeries.length > 0;
+  const matchingCourses = filterOpportunitiesCourses(courseSeries, query, section);
+  const courseCatalogVisible = matchingCourses.length > 0;
 
   return (
     <section className="page">
@@ -888,7 +889,7 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
         {filterSections.map((item) => <button aria-pressed={section === item.slug} className={section === item.slug ? "chip chip--active" : "chip"} key={item.id} onClick={() => { setSection(item.slug); hapticSelection(); }} type="button">{knowledgeSectionLabel(item)}</button>)}
       </div>
       {error && <p className="form-message error-text" role="alert">{error}</p>}
-      {courseCatalogVisible && <><SectionHeading title="Регулярные курсы" caption="Запишитесь на курс — бот напомнит о занятиях и переносах" /><div className="horizontal-cards">{courseSeries.map((course) => <article className="course-card" key={`series-${course.id}`}><span className="course-card__icon"><Icon name="book" /></span><StatusPill tone="accent">Регулярный курс</StatusPill><strong>{course.title}</strong><p>{course.summary || `${course.upcoming_occurrences} предстоящих занятий`}</p><button className="card-action" type="button" onClick={() => void api.subscribe("series", course.id, !course.subscribed).then(() => { if (!course.subscribed) void api.track("course_followed", "series", course.id, { series_id: course.id, club_id: course.attribution.lead_club_id, properties: { target_type: "series" } }); setCourseSeries((items) => items.map((item) => item.id === course.id ? { ...item, subscribed: !item.subscribed } : item)); hapticNotification("success"); })}><Icon name={course.subscribed ? "check" : "bell"} />{course.subscribed ? "Вы записаны" : "Записаться на курс"}</button></article>)}</div></>}
+      {courseCatalogVisible && <><SectionHeading title="Регулярные курсы" caption="Запишитесь на курс — бот напомнит о занятиях и переносах" /><div className="horizontal-cards">{matchingCourses.map((course) => <article className="course-card" key={`series-${course.id}`}><span className="course-card__icon"><Icon name="book" /></span><StatusPill tone="accent">Регулярный курс</StatusPill><strong>{course.title}</strong><p>{course.summary || `${course.upcoming_occurrences} предстоящих занятий`}</p><button className="card-action" type="button" onClick={() => void api.subscribe("series", course.id, !course.subscribed).then(() => { if (!course.subscribed) void api.track("course_followed", "series", course.id, { series_id: course.id, club_id: course.attribution.lead_club_id, properties: { target_type: "series" } }); setCourseSeries((items) => items.map((item) => item.id === course.id ? { ...item, subscribed: !item.subscribed } : item)); hapticNotification("success"); })}><Icon name={course.subscribed ? "check" : "bell"} />{course.subscribed ? "Вы записаны" : "Записаться на курс"}</button></article>)}</div></>}
       {(!courseCatalogVisible || articles.length > 0) && <SectionHeading title={query ? "Результаты поиска" : activeSectionLabel || "Все возможности"} caption={query ? `По запросу «${query}»` : activeSectionDescription || "Клубы, курсы, проекты и полезные материалы"} />}
       {loading ? <LoadingState label="Ищем возможности…" /> : articles.length > 0 && <div className="knowledge-grid">{articles.map((article) => { const articleSection = sections.find((item) => item.slug === article.section_slug); return <button className={`knowledge-card${article.cover_image_url ? " knowledge-card--image" : ""}${article.cover_image_url && article.article_type === "club" ? " knowledge-card--logo" : ""}`} key={article.id} onClick={() => void openArticle(article.id)} type="button">{article.cover_image_url && <img className="knowledge-card__cover" src={article.cover_image_url} alt="" loading="lazy" decoding="async" />}<span className="knowledge-card__icon"><Icon name={knowledgeIcons[article.article_type]} /></span><span className="eyebrow">{articleSection ? knowledgeSectionLabel(articleSection) : article.section_slug}</span><strong>{article.title}</strong><span>{article.summary}</span><span className="knowledge-card__more">Подробнее <Icon name="chevron" size={16} /></span></button>; })}</div>}
       {!loading && articles.length === 0 && !courseCatalogVisible && (query
@@ -1503,9 +1504,15 @@ function KnowledgeView({ initialArticleId, onDetailChange, onOnboardingProgress 
   return <div className="knowledge-hub">{!detailOpen && <div className="view-switch-sticky"><div className="view-switch view-switch--three" role="tablist" aria-label="Раздел возможностей"><button role="tab" aria-selected={mode === "catalog"} className={mode === "catalog" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("catalog"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="compass" />Витрина</button><button role="tab" aria-selected={mode === "mentors"} className={mode === "mentors" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("mentors"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="users" />Менторы</button><button role="tab" aria-selected={mode === "people"} className={mode === "people" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("people"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="search" />Люди</button></div></div>}{mode === "catalog" ? <KnowledgeCatalog initialArticleId={initialArticleId} onOpenMentors={() => { setMode("mentors"); setDetailOpen(false); }} onDetailChange={setDetailOpen} onOnboardingProgress={onOnboardingProgress} /> : mode === "mentors" ? <MentorsView onDetailChange={setDetailOpen} /> : <PeopleView onDetailChange={setDetailOpen} />}</div>;
 }
 
-function ProfileView({ user, onOpen, onProfileSaved, onCredit, attendanceLocation, onAttendanceNavigate }: { attendanceLocation?: AttendanceLocation; onAttendanceNavigate: (location: AttendanceLocation) => void; user: User; onOpen: (event: EventSummary) => void; onProfileSaved: (profile: User["profile"]) => void; onCredit: (startNew?: boolean | 'trial') => void }) {
-  const [creditSummary, setCreditSummary] = useState<{ available: number; pending: number; trial_available: boolean }>();
-  useEffect(() => { let active = true; creditApi<{ available: number; pending: number; trial_available: boolean }>('/selection-summary').then(v => { if (active) setCreditSummary(v); }).catch(() => undefined); return () => { active = false; }; }, []);
+function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen, onProfileSaved, onCredit, attendanceLocation, onAttendanceNavigate }: { attendanceLocation?: AttendanceLocation; onAttendanceNavigate: (location: AttendanceLocation) => void; user: User; events: EventSummary[]; creditSummary?: { available: number; pending: number; trial_available: boolean }; onOpen: (event: EventSummary) => void; onProfileSaved: (profile: User["profile"]) => void; onCredit: (startNew?: boolean | 'trial') => void }) {
+  const [localCreditSummary, setLocalCreditSummary] = useState<{ available: number; pending: number; trial_available: boolean }>();
+  const creditSummary = sharedCreditSummary ?? localCreditSummary;
+  useEffect(() => {
+    if (sharedCreditSummary !== undefined) return;
+    let active = true;
+    creditApi<{ available: number; pending: number; trial_available: boolean }>('/selection-summary').then(v => { if (active) setLocalCreditSummary(v); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [sharedCreditSummary]);
   const [activity, setActivity] = useState<MyActivity>();
   const [achievements, setAchievements] = useState<PublicAchievement[]>([]);
   const [profile, setProfile] = useState(user.profile);
@@ -1514,7 +1521,16 @@ function ProfileView({ user, onOpen, onProfileSaved, onCredit, attendanceLocatio
   const [mentorshipRequests, setMentorshipRequests] = useState<MentorshipRequest[]>([]);
   const [privacyRequests, setPrivacyRequests] = useState<PrivacyRequest[]>([]);
   const [appealOccurrenceId, setAppealOccurrenceId] = useState("");
+  const [appealManualMode, setAppealManualMode] = useState(false);
   const [appealMessage, setAppealMessage] = useState("");
+  const appealOccurrenceOptions = useMemo(
+    () => buildAppealOccurrenceOptions({
+      attended: activity?.attended,
+      planned: activity?.planned,
+      catalog: events
+    }),
+    [activity, events]
+  );
   const telegramName = [user.first_name, user.last_name].filter(Boolean).join(" ");
   const [profileName, setProfileName] = useState(user.profile.public_name || telegramName);
   const [profileFio, setProfileFio] = useState(user.profile.fio || "");
@@ -1649,9 +1665,39 @@ function ProfileView({ user, onOpen, onProfileSaved, onCredit, attendanceLocatio
       <details className="privacy-card privacy-card--appeal">
         <summary><strong>Оспорить посещение или баллы</strong><Icon name="chevron" size={17} /></summary>
         <form className="privacy-appeal-form" onSubmit={(event) => void createAttendanceAppeal(event)}>
-          <label>ID занятия<input required type="number" min={1} value={appealOccurrenceId} onChange={(event) => setAppealOccurrenceId(event.target.value)} /></label>
+          {appealOccurrenceOptions.length > 0 && (
+            <label>Занятие
+              <select
+                value={appealManualMode ? "__manual__" : appealOccurrenceId}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "__manual__") {
+                    setAppealManualMode(true);
+                    setAppealOccurrenceId("");
+                  } else {
+                    setAppealManualMode(false);
+                    setAppealOccurrenceId(value);
+                  }
+                }}
+              >
+                <option value="">Выберите занятие из списка…</option>
+                {appealOccurrenceOptions.map((item) => (
+                  <option key={item.id} value={String(item.id)}>
+                    {item.title} · {formatDateTime(item.startsAt)} (#{item.id})
+                  </option>
+                ))}
+                <option value="__manual__">Нужного нет в списке — ввести ID вручную</option>
+              </select>
+            </label>
+          )}
+          {(appealManualMode || appealOccurrenceOptions.length === 0) && (
+            <label>ID занятия
+              <input required type="number" min={1} value={appealOccurrenceId} onChange={(event) => setAppealOccurrenceId(event.target.value)} placeholder="Например, 142" />
+              <small>ID занятия можно посмотреть в истории посещений выше или уточнить у организатора курса/события.</small>
+            </label>
+          )}
           <label>Что нужно проверить<textarea required minLength={5} maxLength={2000} value={appealMessage} onChange={(event) => setAppealMessage(event.target.value)} placeholder="Опиши посещение, начисление или отмену" /></label>
-          <button className="secondary" type="submit">Отправить апелляцию</button>
+          <button className="secondary" disabled={!appealOccurrenceId} type="submit">Отправить апелляцию</button>
         </form>
         {privacyRequests.filter((item) => item.request_type === "attendance_appeal").slice(0, 3).map((item) => <small key={item.id}>Занятие {item.subject_id} · {item.status}{item.resolution_note ? ` · ${item.resolution_note}` : ""}</small>)}
       </details>
@@ -1853,6 +1899,7 @@ function MiniApp() {
   const checkInGuard = useRef(createCheckInGuard());
   const [checkInNotice, setCheckInNotice] = useState<string>();
   const [creditOpen, setCreditOpen] = useState<false | 'list' | 'new' | 'trial'>(() => new URLSearchParams(location.search).get('credit') === 'trial' ? 'trial' : new URLSearchParams(location.search).has('credit') ? 'list' : false);
+  const [creditSummary, setCreditSummary] = useState<{ available: number; pending: number; trial_available: boolean }>();
   const [user, setUser] = useState<User>();
   const [events, setEvents] = useState<EventSummary[]>([]);
   const [eventClock, setEventClock] = useState(Date.now);
@@ -1940,7 +1987,7 @@ function MiniApp() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, [markTabVisited]);
 
-  const runCheckIn = useCallback(async (checkInToken: string) => {
+  const runCheckIn = useCallback(async (checkInToken: string, channel: "qr" | "link" = "qr") => {
     if (!checkInGuard.current.begin(checkInToken)) return;
     setError(undefined);
     setCheckInNotice(undefined);
@@ -1951,7 +1998,7 @@ function MiniApp() {
       succeeded = true;
       void api.track("checkin_attempted", "occurrence", result.occurrence_id, {
         occurrence_id: result.occurrence_id,
-        properties: { result: "success", attendance_id: result.attendance_id,
+        properties: { result: "success", channel, attendance_id: result.attendance_id,
           awarded_points: result.awarded_points, already_checked_in: result.already_checked_in }
       }).catch(() => {});
       message = result.already_checked_in ? "Эта отметка уже сохранена" : `Чекин готов${result.awarded_points ? ` · +${result.awarded_points} балл(ов)` : ""}`;
@@ -1961,7 +2008,7 @@ function MiniApp() {
       const reasonCode = apiError?.code || (apiError ? `http_${apiError.status}` : "request_failed");
       void api.track("checkin_attempted", apiError?.occurrenceId ? "occurrence" : "attendance", apiError?.occurrenceId, {
         occurrence_id: apiError?.occurrenceId,
-        properties: { result: "failure", reason_code: reasonCode }
+        properties: { result: "failure", channel, reason_code: reasonCode }
       }).catch(() => {});
       message = checkInErrorMessage(apiError?.code, apiError?.status);
       setError(message);
@@ -1977,6 +2024,11 @@ function MiniApp() {
   useEffect(() => {
     if (CMS_PORTAL_MODE || !user?.personal_data_consent.accepted || !user.profile.public_profile_decided) return;
     void refreshOnboarding();
+    let active = true;
+    creditApi<{ available: number; pending: number; trial_available: boolean }>('/selection-summary')
+      .then((value) => { if (active) setCreditSummary(value); })
+      .catch(() => undefined);
+    return () => { active = false; };
   }, [refreshOnboarding, user?.personal_data_consent.accepted, user?.profile.public_profile_decided]);
 
   useEffect(() => {
@@ -2166,7 +2218,7 @@ function MiniApp() {
       setTab("knowledge");
     }
     const checkInToken = launchCheckInToken();
-    if (checkInToken) void runCheckIn(checkInToken);
+    if (checkInToken) void runCheckIn(checkInToken, "link");
     return () => { active = false; };
   }, [markTabVisited, runCheckIn, user?.personal_data_consent.accepted, user?.profile.public_profile_decided]);
 
@@ -2181,7 +2233,7 @@ function MiniApp() {
         if (!checkInToken) return false;
         handled = true;
         try { tg.closeScanQrPopup(); } catch { /* Returning true also closes the scanner. */ }
-        void runCheckIn(checkInToken);
+        void runCheckIn(checkInToken, "qr");
         return true;
       });
     } catch { setError("Сканер QR недоступен в этом клиенте Telegram."); }
@@ -2304,12 +2356,14 @@ function MiniApp() {
       setEvents(session.events);
       setApplicationsByEvent(Object.fromEntries(session.applications.map((item) => [item.event_id, item])));
       setConsentRequired(false);
+      void api.track("consent_accepted", "privacy_consent", undefined, { properties: { result: "accepted" } }).catch(() => undefined);
       if (session.bootstrap_errors.includes("events")) setError("Не удалось загрузить афишу. Проверь соединение и попробуй обновить приложение.");
       return;
     }
     const consent = await within(api.acceptPersonalDataConsent());
     setUser((current) => current ? { ...current, personal_data_consent: consent } : current);
     setConsentRequired(false);
+    void api.track("consent_accepted", "privacy_consent", undefined, { properties: { result: "accepted" } }).catch(() => undefined);
     const [eventResult, applicationResult] = await Promise.allSettled([
       within(api.events()),
       within(api.applications())
@@ -2325,6 +2379,15 @@ function MiniApp() {
   if (CMS_PORTAL_MODE) return <main className="cms-portal-shell"><Suspense fallback={<LoadingState label="Загружаем управление…" />}><CmsAdminReady user={user} /></Suspense></main>;
   if (!user.profile.public_profile_decided) return <VisibilityGate user={user} onComplete={(profile) => setUser((current) => current ? { ...current, profile } : current)} />;
 
+  const openCredit = (mode: false | 'list' | 'new' | 'trial', source: "today" | "profile") => {
+    if (mode) {
+      void api.track("academic_credit_opened", "academic_credit", undefined, {
+        properties: { section: source, target_type: mode }
+      }).catch(() => undefined);
+    }
+    setCreditOpen(mode);
+  };
+  const showHomeCreditBanner = Boolean(creditSummary && (creditSummary.available > 0 || creditSummary.pending > 0 || creditSummary.trial_available));
   if (creditOpen) return <Suspense fallback={<LoadingState label="Загружаем достижения…" />}><StudentCredit trial={creditOpen === 'trial'} startNew={creditOpen === 'new'} onClose={() => setCreditOpen(false)} /></Suspense>;
   return (
     <div className={`app-shell${editing ? " app-shell--editing" : ""}`}>
@@ -2335,6 +2398,23 @@ function MiniApp() {
         <Activity mode={tab === "today" ? "visible" : "hidden"}>
           <section className="page hero-page">
             <div className="hero-copy"><span className="eyebrow">Моё расписание</span><AnimatedHeading onceKey="home-intro">Ближайшие события</AnimatedHeading><p>Занятия ваших курсов и мероприятия, на которые вы записались</p></div>
+            {showHomeCreditBanner && creditSummary && (
+              <section className="profile-credit-card" aria-labelledby="home-credit-title">
+                <div className="profile-credit-card__intro">
+                  <span className="profile-credit-card__icon"><Icon name="trophy" /></span>
+                  <div>
+                    <h2 id="home-credit-title">Перезачёт предметов</h2>
+                    <p>{creditSummary.available ? `Можно выбрать предметы по достижениям: ${creditSummary.available}.` : creditSummary.pending ? `Заявки на проверке комиссии: ${creditSummary.pending}.` : "Открыт тестовый выбор предметов."}</p>
+                  </div>
+                </div>
+                <div className="profile-credit-card__actions">
+                  <button className="primary" type="button" onClick={() => openCredit(creditSummary.available ? 'list' : creditSummary.trial_available && !creditSummary.pending ? 'trial' : 'list', "today")}>
+                    {creditSummary.available ? `Выбрать предметы (${creditSummary.available})` : "Открыть перезачёт"}
+                  </button>
+                  <button className="secondary" type="button" onClick={() => openCredit('new', "today")}><Icon name="plus" />Подать достижение</button>
+                </div>
+              </section>
+            )}
             {courseSeries === null && !courseSeriesError && <LoadingState label="Собираем расписание…" />}
             {courseSeriesError && courseSeries === null && displayedHomeEvents.length === 0 && <EmptyState icon="calendar" title="Не удалось загрузить расписание" text="Проверьте подключение и повторите попытку" action={<button className="secondary secondary--fit" type="button" onClick={() => setCourseSeriesRetryKey((value) => value + 1)}>Повторить</button>} />}
             {courseSeries !== null && displayedHomeEvents.length === 0 && <EmptyState icon="calendar" title="Пока ничего не запланировано" text="Запишитесь на курс или мероприятие — ближайшие даты появятся здесь" action={<button className="secondary secondary--fit" type="button" onClick={() => changeTab("events")}>Открыть афишу</button>} />}
@@ -2360,7 +2440,7 @@ function MiniApp() {
           </section>
         </Activity>}
         {visitedTabs.has("knowledge") && <Activity mode={tab === "knowledge" ? "visible" : "hidden"}><KnowledgeView initialArticleId={deepArticleId} key={knowledgeResetKey} onDetailChange={setKnowledgeDetailOpen} onOnboardingProgress={setOnboarding} /></Activity>}
-        {visitedTabs.has("profile") && <Activity mode={tab === "profile" ? "visible" : "hidden"}><ProfileView user={user} attendanceLocation={attendanceLocation} onAttendanceNavigate={openAttendance} onCredit={(startNew = false) => setCreditOpen(startNew === 'trial' ? 'trial' : startNew ? 'new' : 'list')} onOpen={(event) => void openEvent(event)} onProfileSaved={(profile) => { setUser((current) => current ? { ...current, profile } : current); void refreshOnboarding(); }} /></Activity>}
+        {visitedTabs.has("profile") && <Activity mode={tab === "profile" ? "visible" : "hidden"}><ProfileView user={user} events={events} creditSummary={creditSummary} attendanceLocation={attendanceLocation} onAttendanceNavigate={openAttendance} onCredit={(startNew = false) => openCredit(startNew === 'trial' ? 'trial' : startNew ? 'new' : 'list', "profile")} onOpen={(event) => void openEvent(event)} onProfileSaved={(profile) => { setUser((current) => current ? { ...current, profile } : current); void refreshOnboarding(); }} /></Activity>}
         {canAdmin && visitedTabs.has("admin") && <Activity mode={tab === "admin" ? "visible" : "hidden"}><Suspense fallback={<LoadingState label="Загружаем управление…" />}><AdminView user={user} /></Suspense></Activity>}
       </main>
       <footer className="partner-footer">

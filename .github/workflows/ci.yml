@@ -47,9 +47,9 @@ jobs:
       - name: Run backend unit tests
         run: python -m pytest -q tests
       - name: Lint Python with ruff
-        run: python -m ruff check src tests scripts
+        run: python -m ruff check src tests scripts postgres/alembic
       - name: Compile Python sources
-        run: python -m compileall -q src scripts tests integration_tests
+        run: python -m compileall -q src scripts tests integration_tests postgres/alembic
       - name: Type-check asynchronous database layer
         env:
           PYTHONPATH: src
@@ -67,6 +67,7 @@ jobs:
           python scripts/migrate.py
           python scripts/migrate.py
           python scripts/migrate.py --check
+          python scripts/migrate.py --current
       - name: Run PostgreSQL, Redis and web integration tests
         env:
           PYTHONPATH: src

@@ -5,7 +5,7 @@ import { savePreparedDownload, type PreparedDownload } from "../downloads";
 import type { Mentor, MentorSummary, AdminMentorshipRequest, MentorshipProgramSettings, MentorshipRequest, UserLookup } from "../types";
 import { telegram } from "../telegram";
 import { EmptyState, formatDateTime, Icon, LoadingState, SectionHeading, StatusPill } from "../ui";
-import { ImageUploadField, TelegramContactLink, TelegramUserPicker, copyText, slugify } from "./shared";
+import { ImageUploadField, TelegramContactLink, TelegramUserPicker, copyText, slugify, useUnsavedChangesGuard } from "./shared";
 
 function mentorshipDraft(item: MentorshipRequest): string {
   const mentorFirstName = item.mentor_name?.trim().split(/\s+/)[0];
@@ -112,6 +112,20 @@ function MentorAdminRow({
       : undefined,
   );
   const [message, setMessage] = useState<string>();
+  const isDirty = Boolean(
+    detail &&
+      (displayName !== detail.display_name ||
+        slug !== detail.slug ||
+        headline !== detail.headline ||
+        bio !== detail.bio ||
+        workExperience !== detail.work_experience ||
+        helpTopics !== detail.help_topics ||
+        audiences !== detail.audiences ||
+        links !== mentorLinksText(detail.links) ||
+        publicationStatus !== detail.status ||
+        availabilityStatus !== detail.availability_status),
+  );
+  useUnsavedChangesGuard(isDirty);
 
   const applyDetail = (item: Mentor) => {
     setDetail(item);

@@ -3,7 +3,7 @@ import { api } from "../api";
 import { MarkdownContent } from "../MarkdownContent";
 import type { AttributionCatalog, AdminClubPageMember, ClubMemberCandidate, Campaign, KnowledgeArticle, KnowledgeArticleSummary, KnowledgeSection, Series } from "../types";
 import { EmptyState, Icon, LoadingState, SectionHeading, StatusPill } from "../ui";
-import { AttributionFields, ImageUploadField, slugify } from "./shared";
+import { AttributionFields, ImageUploadField, slugify, useUnsavedChangesGuard } from "./shared";
 import { EventCreator } from "./EventCreators";
 import { CourseCreator } from "./CoursesDomain";
 import { MentoringManager } from "./MentoringManager";
@@ -45,6 +45,16 @@ function ArticleEditor({
     [],
   );
   const [partnerIds, setPartnerIds] = useState<number[]>([]);
+  const isDirty = Boolean(
+    article &&
+      (title !== article.title ||
+        summary !== article.summary ||
+        body !== article.body ||
+        coverImageUrl !== (article.cover_image_url || "") ||
+        catalogVisible !== article.catalog_visible ||
+        status !== article.status),
+  );
+  useUnsavedChangesGuard(isDirty && !busy);
 
   useEffect(() => {
     void Promise.all([api.adminArticle(articleId), api.attributionCatalog()])

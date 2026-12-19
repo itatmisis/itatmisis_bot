@@ -5,7 +5,7 @@ import { localValue, plainText } from "./helpers";
 import type { ApplicationFormField, AttributionCatalog, BroadcastSummary, BroadcastPreview, Campaign, EventDetails, EventSummary, Occurrence, Series } from "../types";
 import { telegram } from "../telegram";
 import { BrandLogo, EmptyState, formatDateTime, Icon, StatusPill, statusLabels, statusTone } from "../ui";
-import { AttributionFields, ImageUploadField, escapeTelegramHtml, localDateTimeValue } from "./shared";
+import { AttributionFields, ImageUploadField, escapeTelegramHtml, localDateTimeValue, useUnsavedChangesGuard } from "./shared";
 
 type EventNotificationPreset =
   | "reminder"
@@ -91,6 +91,14 @@ function OccurrenceSettingsForm({
   const [changeNote, setChangeNote] = useState(occurrence.change_note || "");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
+  const isDirty =
+    startsAt !== localDateTimeValue(occurrence.starts_at) ||
+    endsAt !== localDateTimeValue(occurrence.ends_at) ||
+    placeName !== occurrence.place_name ||
+    placeDetails !== occurrence.place_details ||
+    status !== occurrence.status ||
+    changeNote !== (occurrence.change_note || "");
+  useUnsavedChangesGuard(isDirty && !busy);
 
   const save = async (formEvent: React.FormEvent) => {
     formEvent.preventDefault();
