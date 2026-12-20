@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -13,7 +14,7 @@ from pydantic import Field
 
 from academic_credit.exports import ExportRequest, request_export
 from academic_credit.files import MAX_FILE_BYTES, file_path, upload
-from web.rate_limit import request_identity
+from web.rate_limit import increment, request_identity
 from academic_credit.imports import (
     ImportCommit,
     commit as commit_import,
@@ -61,6 +62,7 @@ class CreditRoute(APIRoute):
 router = APIRouter(
     prefix="/api/v1/credit", tags=["academic-credit"], route_class=CreditRoute
 )
+log = logging.getLogger("uvicorn.error")
 
 
 def svc(request):
@@ -84,19 +86,37 @@ async def limited_body(request, limit):
 @router.post("/login")
 async def login(request: Request):
     # No authentication is possible yet; bound challenge creation per address.
-    trusted_proxies_fn = getattr(request.app.state.settings, "trusted_proxies", None)
+    settings = request.app.state.settings
+    trusted_proxies_fn = getattr(settings, "trusted_proxies", None)
     address = (
         request_identity(request, trusted_proxies_fn())
         if callable(trusted_proxies_fn)
         else (request.client.host if request.client else "unknown")
     )
-    count = await request.app.state.local_rate_limiter.increment(
-        "credit-login:" + address, 300
-    )
-    if count > 20:
+    rate_key = "credit-login:" + address
+    window_seconds = 300
+    effective_limit = 20
+    try:
+        count = await increment(
+            request.app.state.redis,
+            rate_key,
+            window_seconds,
+        )
+    except Exception as error:
+        log.warning(
+            "credit_login_rate_limit_unavailable error_type=%s",
+            type(error).__name__,
+        )
+        workers = max(1, int(getattr(settings, "api_workers", 1)) * 2)
+        effective_limit = max(1, effective_limit // workers)
+        count = await request.app.state.local_rate_limiter.increment(
+            rate_key,
+            window_seconds,
+        )
+    if count > effective_limit:
         raise CreditError("Слишком много попыток. Попробуйте через пять минут.", 429)
     return await create_login(
-        svc(request), request.app.state.settings.bot_name.lstrip("@")
+        svc(request), settings.bot_name.lstrip("@")
     )
 
 

@@ -139,6 +139,8 @@ location = /community/app/assets/index.js {
     proxy_hide_header Cache-Control;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header Cache-Control "no-store, max-age=0, must-revalidate" always;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
 }
 
 location = /community/app/assets/index.css {
@@ -150,6 +152,8 @@ location = /community/app/assets/index.css {
     proxy_hide_header Cache-Control;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header Cache-Control "no-store, max-age=0, must-revalidate" always;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
 }
 
 location = /community/app/assets/AdminView.js {
@@ -161,6 +165,8 @@ location = /community/app/assets/AdminView.js {
     proxy_hide_header Cache-Control;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header Cache-Control "no-store, max-age=0, must-revalidate" always;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
 }
 
 location ^~ /community/app/assets/ {

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import asyncpg
 
 from community.consents import (
@@ -88,14 +90,59 @@ class PostgresPersonalDataConsentRepository:
         )
         return await self.status(user_id=user_id)
 
-    async def revoke(self, *, user_id: int) -> PersonalDataConsentStatus:
-        await self.pool.execute(
-            """
-            UPDATE personal_data_consents
-            SET revoked_at = CURRENT_TIMESTAMP
-            WHERE user_id = $1
-              AND revoked_at IS NULL
-            """,
-            user_id,
-        )
+    async def revoke(
+        self,
+        *,
+        user_id: int,
+        keep_token_hash: str | None = None,
+    ) -> PersonalDataConsentStatus:
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    """
+                    UPDATE personal_data_consents
+                    SET revoked_at = CURRENT_TIMESTAMP
+                    WHERE user_id = $1
+                      AND revoked_at IS NULL
+                    """,
+                    user_id,
+                )
+                await connection.execute(
+                    """
+                    UPDATE profiles
+                    SET public_profile = FALSE
+                    WHERE user_id = $1
+                      AND public_profile = TRUE
+                    """,
+                    user_id,
+                )
+                if keep_token_hash is not None:
+                    await connection.execute(
+                        """
+                        UPDATE web_sessions
+                        SET revoked_at = CURRENT_TIMESTAMP
+                        WHERE user_id = $1
+                          AND revoked_at IS NULL
+                          AND token_hash <> $2
+                        """,
+                        user_id,
+                        keep_token_hash,
+                    )
+                await connection.execute(
+                    """
+                    INSERT INTO admin_audit_log (
+                        actor_id,
+                        action,
+                        entity_type,
+                        entity_id,
+                        details
+                    )
+                    VALUES ($1, $2, $3, $4, $5::jsonb)
+                    """,
+                    user_id,
+                    "personal_data_consent.revoked",
+                    "personal_data_consent",
+                    str(user_id),
+                    json.dumps({"consent_version": PERSONAL_DATA_CONSENT_VERSION}),
+                )
         return await self.status(user_id=user_id)

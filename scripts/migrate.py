@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from pathlib import Path
 import re
@@ -12,11 +13,13 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from alembic.util.exc import CommandError
 import psycopg2
 from sqlalchemy import create_engine, pool, text
 from sqlalchemy.engine import Connection, URL
 
 
+log = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIR = PROJECT_ROOT / "postgres" / "migrations"
 ALEMBIC_INI = PROJECT_ROOT / "alembic.ini"
@@ -25,9 +28,32 @@ MIGRATION_NAME = re.compile(r"^\d{4}_[a-z0-9_]+\.sql$")
 ADVISORY_LOCK_ID = 48_544_260
 BASELINE_REVISION = "0064_baseline"
 BASELINE_MAX_PREFIX = 64
+ENGINE_CONNECT_ARGS = {
+    "connect_timeout": 10,
+    "options": "-c lock_timeout=5000 -c statement_timeout=300000",
+}
+
+
+def validate_no_post_baseline_sql(directory: Path = MIGRATIONS_DIR) -> None:
+    if not directory.is_dir():
+        return
+    forbidden: list[str] = []
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or path.suffix != ".sql":
+            continue
+        match = re.match(r"^(\d+)_", path.name)
+        if match and int(match.group(1)) > BASELINE_MAX_PREFIX:
+            forbidden.append(path.name)
+    if forbidden:
+        raise RuntimeError(
+            f"Legacy SQL files after {BASELINE_MAX_PREFIX:04d} are forbidden in "
+            f"{directory} ({', '.join(forbidden)}); add an Alembic revision in "
+            "postgres/alembic/versions/ instead."
+        )
 
 
 def discover_migrations(directory: Path = MIGRATIONS_DIR) -> list[Path]:
+    validate_no_post_baseline_sql(directory)
     migrations = sorted(
         path
         for path in directory.iterdir()
@@ -114,10 +140,27 @@ def _legacy_baseline_status(
     return True, missing
 
 
+def _revision_exists(script: ScriptDirectory, rev_id: str) -> bool:
+    try:
+        return script.get_revision(rev_id) is not None
+    except CommandError:
+        return False
+
+
 def _pending_revisions(cfg: Config, current_heads: set[str]) -> list[str]:
     script = ScriptDirectory.from_config(cfg)
     target_heads = set(script.get_heads())
     if current_heads == target_heads:
+        return []
+    unknown_heads = sorted(
+        head for head in current_heads if not _revision_exists(script, head)
+    )
+    if unknown_heads:
+        log.warning(
+            "Database schema has unknown Alembic revision(s) ahead of this "
+            "release (%s); skipping upgrade for rollback safety.",
+            ", ".join(unknown_heads),
+        )
         return []
     revisions: list[str] = []
     for rev in script.walk_revisions():
@@ -142,7 +185,12 @@ def apply_migrations(
     alembic_ini: Path = ALEMBIC_INI,
     script_location: Path = ALEMBIC_DIR,
 ) -> int:
-    engine = create_engine(build_database_url(), poolclass=pool.NullPool)
+    validate_no_post_baseline_sql(MIGRATIONS_DIR)
+    engine = create_engine(
+        build_database_url(),
+        poolclass=pool.NullPool,
+        connect_args=ENGINE_CONNECT_ARGS,
+    )
     try:
         with engine.connect() as connection:
             connection.execute(
@@ -210,11 +258,18 @@ def apply_migrations(
                     connection.rollback()
                 except Exception:
                     pass
-                connection.execute(
-                    text("SELECT pg_advisory_unlock(:lock_id)"),
-                    {"lock_id": ADVISORY_LOCK_ID},
-                )
-                connection.commit()
+                try:
+                    connection.execute(
+                        text("SELECT pg_advisory_unlock(:lock_id)"),
+                        {"lock_id": ADVISORY_LOCK_ID},
+                    )
+                    connection.commit()
+                except Exception as unlock_error:
+                    log.warning(
+                        "Failed to release migration advisory lock %s: %s",
+                        ADVISORY_LOCK_ID,
+                        unlock_error,
+                    )
     finally:
         engine.dispose()
 

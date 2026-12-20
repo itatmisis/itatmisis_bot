@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+from pathlib import Path
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import Chat, Document, Message, PhotoSize, Update, User
 
 from bot.handlers.photo_checkin import photo_checkin_handler
+from bot.handlers.profile_states import ProfileForm
 from community.attendance import (
     AttendanceConflict,
     AttendanceDisplayLinkSigner,
@@ -233,6 +235,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             for index, (chat_type, media_type, state, accepted) in enumerate(
                 [
                     ("private", "photo", None, True),
+                    ("private", "photo", ProfileForm.editing, True),
                     ("group", "photo", None, False),
                     ("private", "image", None, True),
                     ("private", "pdf", None, False),
@@ -296,7 +299,7 @@ class DecoderIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PYTHONPATH", spawn.call_args.kwargs["env"])
         self.assertIn("-I", spawn.call_args.args)
         self.assertNotIn("-m", spawn.call_args.args)
-        self.assertTrue(spawn.call_args.args[-1].endswith("/qr_photo_worker.py"))
+        self.assertEqual(Path(spawn.call_args.args[-1]).name, "qr_photo_worker.py")
 
     async def test_timeout_kills_and_reaps_decoder(self) -> None:
         from unittest.mock import Mock

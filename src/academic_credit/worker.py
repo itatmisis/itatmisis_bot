@@ -9,7 +9,9 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from academic_credit.exports import build_export
 from academic_credit.models import CreditError, can_preapprove, now
 from academic_credit.service import rowdict
+from community.consents import PERSONAL_DATA_CONSENT_VERSION
 from repositories.community.auth import PostgresAuthRepository
+from utils.worker_heartbeat import WorkerHeartbeat
 
 
 log = logging.getLogger(__name__)
@@ -21,8 +23,9 @@ class CreditWorker:
     def __init__(self, service, bot, root: Path, mini_app_url: str):
         self.service, self.bot, self.root = service, bot, root
         self.url = mini_app_url.rstrip("/")
-        self.task = None
-        self.export_task = None
+        self.task: asyncio.Task[None] | None = None
+        self.export_task: asyncio.Task[None] | None = None
+        self.heartbeat = WorkerHeartbeat("credit")
 
     async def start(self):
         self.task = asyncio.create_task(self.run(), name="academic-credit-worker")
@@ -44,6 +47,7 @@ class CreditWorker:
         while True:
             try:
                 await self.tick(include_exports=False)
+                self.heartbeat.beat()
             except Exception:
                 log.exception("Academic credit worker tick failed")
             await asyncio.sleep(5)
@@ -201,6 +205,21 @@ class CreditWorker:
                 button = InlineKeyboardButton(
                     text="Выбрать предметы" if selection or trial else "Мои достижения", web_app=WebAppInfo(url=url)
                 )
+            has_consent = await pool.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM personal_data_consents
+                    WHERE user_id = $1
+                      AND consent_version = $2
+                      AND revoked_at IS NULL
+                )
+                """,
+                job["user_id"],
+                PERSONAL_DATA_CONSENT_VERSION,
+            )
+            if not has_consent:
+                raise CreditError("Нет активного согласия на обработку ПДн")
             # At-least-once transport: an ambiguous Telegram timeout can duplicate a message,
             # but the outbox never creates a second event for the same state transition.
             await self.bot.send_message(

@@ -407,14 +407,22 @@ class PostgresAttendanceRepository:
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
             SELECT
                 event.community_id,
                 event.id AS event_id,
                 event.campaign_id,
-                event.series_id
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
             FROM event_occurrences AS occurrence
             JOIN events AS event ON event.id = occurrence.event_id
             WHERE occurrence.id = $1
@@ -428,6 +436,7 @@ class PostgresAttendanceRepository:
             row["event_id"],
             row["campaign_id"],
             row["series_id"],
+            row["lead_club_id"],
         )
 
     async def self_check_in(
@@ -885,9 +894,10 @@ class PostgresAttendanceRepository:
         return [AttendanceExportRecord(**with_registration_identity(row)) for row in rows]
 
     async def search_users(self, *, query: str, limit: int) -> list[UserLookup]:
-        normalized = query.strip()
-        if not normalized:
+        normalized = query.strip().lstrip("@")
+        if not normalized or (not normalized.isdigit() and len(normalized) < 3):
             return []
+        bounded_limit = max(1, min(limit, 15))
         rows = await self.pool.fetch(
             """
             SELECT user_account.id,
@@ -899,20 +909,32 @@ class PostgresAttendanceRepository:
                    user_account.username, profile.educational_group
             FROM telegram_users user_account
             LEFT JOIN profiles profile ON profile.user_id = user_account.id
-            WHERE $1 = ''
-               OR user_account.id::text = $1
-               OR COALESCE(user_account.username, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(user_account.first_name, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(user_account.last_name, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(profile.fio, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(profile.educational_group, '') ILIKE '%' || $1 || '%'
+            WHERE EXISTS (
+                SELECT 1
+                FROM personal_data_consents AS pdc
+                WHERE pdc.user_id = user_account.id
+                  AND pdc.revoked_at IS NULL
+            )
+              AND (
+                  user_account.id::text = $1
+                  OR (
+                      char_length($1) >= 3
+                      AND (
+                          COALESCE(user_account.username, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(user_account.first_name, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(user_account.last_name, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(profile.fio, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(profile.educational_group, '') ILIKE '%' || $1 || '%'
+                      )
+                  )
+              )
             ORDER BY
                 CASE WHEN user_account.id::text = $1 THEN 0 ELSE 1 END,
                 display_name
             LIMIT $2
             """,
             normalized,
-            limit,
+            bounded_limit,
         )
         return [UserLookup(**dict(row)) for row in rows]
 
@@ -1088,6 +1110,12 @@ class PostgresAttendanceRepository:
             WHERE ledger.campaign_id = $1
               AND COALESCE(profile.public_profile, FALSE)
               AND profile.public_profile_decided_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = ledger.user_id
+                    AND pdc.revoked_at IS NULL
+              )
               AND EXISTS (
                   SELECT 1 FROM campaigns campaign
                   WHERE campaign.id = $1 AND campaign.leaderboard_enabled

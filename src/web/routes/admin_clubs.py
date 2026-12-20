@@ -48,8 +48,9 @@ async def search_club_member_candidates(
     repository: Annotated[
         PostgresDirectoryRepository, Depends(get_directory_repository)
     ],
-    query: str = Query(min_length=1, max_length=100),
+    query: str = Query(default="", max_length=100),
     community_id: int = Query(default=1, gt=0),
+    limit: int = 15,
 ) -> list[ClubMemberCandidate]:
     broad = has_permission(
         user, "content.write", ResourceScope(community_id=community_id)
@@ -57,7 +58,13 @@ async def search_club_member_candidates(
     scoped = allowed_club_ids(user, "content.write", community_id=community_id)
     if not broad and not scoped:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return await repository.search_candidates(query=query)
+    normalized = query.strip().lstrip("@")
+    if not normalized or (not normalized.isdigit() and len(normalized) < 3):
+        return []
+    return await repository.search_candidates(
+        query=query,
+        limit=max(1, min(limit, 15)),
+    )
 
 
 @router.get("/{club_id}/members", response_model=list[AdminClubPageMember])

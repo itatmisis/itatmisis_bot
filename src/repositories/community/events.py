@@ -840,18 +840,34 @@ class PostgresEventRepository:
     async def get_event_scope(
         self,
         event_id: int,
-    ) -> tuple[int, int | None, int | None] | None:
+    ) -> tuple[int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT community_id, campaign_id, series_id
-            FROM events
-            WHERE id = $1
+            SELECT
+                event.community_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM events AS event
+            WHERE event.id = $1
             """,
             event_id,
         )
         if row is None:
             return None
-        return row["community_id"], row["campaign_id"], row["series_id"]
+        return (
+            row["community_id"],
+            row["campaign_id"],
+            row["series_id"],
+            row["lead_club_id"],
+        )
 
     async def get_approved_places(self, event_id: int) -> int:
         return int(
@@ -1072,13 +1088,24 @@ class PostgresEventRepository:
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT event.community_id, event.id AS event_id,
-                   event.campaign_id, event.series_id
-            FROM event_occurrences occurrence
-            JOIN events event ON event.id = occurrence.event_id
+            SELECT
+                event.community_id,
+                event.id AS event_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM event_occurrences AS occurrence
+            JOIN events AS event ON event.id = occurrence.event_id
             WHERE occurrence.id = $1
             """,
             occurrence_id,
@@ -1090,4 +1117,5 @@ class PostgresEventRepository:
             row["event_id"],
             row["campaign_id"],
             row["series_id"],
+            row["lead_club_id"],
         )

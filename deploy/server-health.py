@@ -639,7 +639,7 @@ COMMUNITY_SQL = """
 SELECT json_build_object(
  'pending_jobs', (SELECT count(*) FROM scheduled_jobs WHERE status='pending' AND run_at<=now()),
  'oldest_due_seconds', (SELECT COALESCE(EXTRACT(epoch FROM now()-min(run_at)),0) FROM scheduled_jobs WHERE status='pending' AND run_at<=now()),
- 'stuck_jobs', (SELECT count(*) FROM scheduled_jobs WHERE status='running' AND locked_at<now()-interval '65 minutes'),
+ 'stuck_jobs', (SELECT count(*) FROM scheduled_jobs WHERE status='running' AND locked_at<now()-interval '10 minutes'),
  'failed_jobs_24h', (SELECT count(*) FROM scheduled_jobs WHERE status='failed' AND updated_at>now()-interval '24 hours'),
  'late_broadcasts', (SELECT count(*) FROM broadcasts WHERE status='queued' AND scheduled_at<now()-interval '5 minutes'),
  'broadcast_errors_24h', (SELECT count(*) FROM broadcasts b
@@ -723,6 +723,17 @@ def apply_info_asset_alert(checks):
         check = checks["containers_system"]
         check["ok"] = False
         check["message"] += "; CMS frontend assets failed"
+
+
+def apply_tls_certificate_alert(checks):
+    """Route TLS certificate expiry/probe failures through containers_system."""
+    tls_check = checks.get("tls_certificate")
+    if tls_check is not None and not tls_check["ok"] and "containers_system" in checks:
+        check = checks["containers_system"]
+        check["ok"] = False
+        check["message"] = "; ".join(
+            part for part in (check["message"], tls_check["message"]) if part
+        )
 
 
 def tls_certificate_probe(
@@ -836,6 +847,7 @@ def collect(config, previous):
     )
     checks["info_assets"] = info_asset_probe()
     apply_info_asset_alert(checks)
+    apply_tls_certificate_alert(checks)
     current = {}
     restarts = []
     events = [e for e in previous.get("events", []) if e["at"] > now - 900]

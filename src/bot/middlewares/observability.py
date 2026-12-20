@@ -17,11 +17,13 @@ log = logging.getLogger(__name__)
 
 _KNOWN_COMMANDS = {"start", "help", "cancel", "set_mentorship_thread"}
 _KNOWN_CALLBACK_PREFIXES = {
+    "aclogin",
     "add_admin",
     "alumni_status",
     "broadcast",
     "club_subscription",
     "clubs",
+    "cmslogin",
     "coworking",
     "coworking_status",
     "coworking_subscription",
@@ -84,7 +86,7 @@ class BotObservabilityMiddleware(BaseMiddleware):
         started_at = time.monotonic()
         with correlation_scope("upd") as correlation_id:
             data["observability_correlation_id"] = correlation_id
-            error_token = _handled_update_error.set(None)
+            _logged_update_error.set(None)
             log.info(
                 "event=bot_update stage=start update_kind=%s action=%s",
                 update_kind,
@@ -93,6 +95,7 @@ class BotObservabilityMiddleware(BaseMiddleware):
             try:
                 result = await handler(event, data)
             except asyncio.CancelledError:
+                _logged_update_error.set(None)
                 duration_ms = max(0, round((time.monotonic() - started_at) * 1000))
                 log.warning(
                     "event=bot_update stage=finish outcome=cancelled "
@@ -115,41 +118,42 @@ class BotObservabilityMiddleware(BaseMiddleware):
                     error_type,
                     location,
                 )
+                # Leave this exception recorded so the outer ErrorsMiddleware
+                # handler skips emitting a duplicate ERROR for the same failure.
+                _logged_update_error.set(error)
                 raise
             else:
+                _logged_update_error.set(None)
                 duration_ms = max(0, round((time.monotonic() - started_at) * 1000))
-                handled_error = _handled_update_error.get()
-                if handled_error is not None:
-                    error_type, location = error_fields(handled_error)
-                    log.error(
-                        "event=bot_update stage=finish outcome=failure "
-                        "update_kind=%s action=%s duration_ms=%s "
-                        "error_type=%s error_location=%s",
-                        update_kind,
-                        action,
-                        duration_ms,
-                        error_type,
-                        location,
-                    )
-                else:
-                    log.info(
-                        "event=bot_update stage=finish outcome=success "
-                        "update_kind=%s action=%s duration_ms=%s",
-                        update_kind,
-                        action,
-                        duration_ms,
-                    )
+                log.info(
+                    "event=bot_update stage=finish outcome=success "
+                    "update_kind=%s action=%s duration_ms=%s",
+                    update_kind,
+                    action,
+                    duration_ms,
+                )
                 return result
-            finally:
-                _handled_update_error.reset(error_token)
 
 
-_handled_update_error: ContextVar[Exception | None] = ContextVar(
-    "bot_handled_update_error", default=None
+_logged_update_error: ContextVar[BaseException | None] = ContextVar(
+    "bot_logged_update_error", default=None
 )
 
 
 async def mark_update_error_handled(event: types.ErrorEvent) -> bool:
-    """Record handler exceptions for observability without leaking raw tracebacks."""
-    _handled_update_error.set(event.exception)
+    """Log unhandled update failures (including pre-middleware errors) without duplicates."""
+    already_logged = _logged_update_error.get() is event.exception
+    _logged_update_error.set(None)
+    if not already_logged:
+        update_kind, action = _update_labels(event.update)
+        error_type, location = error_fields(event.exception)
+        with correlation_scope("upd"):
+            log.error(
+                "event=bot_update stage=finish outcome=failure "
+                "update_kind=%s action=%s error_type=%s error_location=%s",
+                update_kind,
+                action,
+                error_type,
+                location,
+            )
     return True

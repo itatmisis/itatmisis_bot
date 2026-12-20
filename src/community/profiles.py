@@ -52,7 +52,7 @@ class ProfileUpdate(BaseModel):
     @field_validator("fio")
     @classmethod
     def _validate_fio(cls, value: str | None) -> str | None:
-        return validate_clean_text(value, field_label="ФИО")
+        return validate_clean_text(value, field_label="ФИО", strict=False)
 
     @field_validator("educational_group")
     @classmethod

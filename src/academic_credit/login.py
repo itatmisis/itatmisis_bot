@@ -54,6 +54,8 @@ async def poll_login(service, poll):
         user = await PostgresAuthRepository(service.pool).get_user(
             user_id=login["user_id"]
         )
+        if not user:
+            raise CreditError("Пользователь не найден", 403)
         await service.require_staff(user, db)
         token = secrets.token_urlsafe(32)
         # Creating academic access does not assign community roles or revoke other sessions.

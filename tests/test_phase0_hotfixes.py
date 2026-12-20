@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from aiogram import types
+from aiogram import Bot, Dispatcher, types
+from aiogram.fsm.storage.base import BaseStorage, StateType, StorageKey
 
 from bot.middlewares.locale import Localization
 from bot.middlewares.observability import (
@@ -14,6 +17,38 @@ from bot.middlewares.observability import (
 )
 from community.notifications import CommunityNotificationService
 from web.rate_limit import request_identity
+
+
+class _BrokenFsmStorage(BaseStorage):
+    """Simulates a Redis outage during aiogram's built-in FSMContextMiddleware."""
+
+    async def set_state(self, key: StorageKey, state: StateType = None) -> None:
+        raise ConnectionError("redis unreachable")
+
+    async def get_state(self, key: StorageKey) -> str | None:
+        raise ConnectionError("redis unreachable")
+
+    async def set_data(self, key: StorageKey, data: dict[str, Any]) -> None:
+        raise ConnectionError("redis unreachable")
+
+    async def get_data(self, key: StorageKey) -> dict[str, Any]:
+        raise ConnectionError("redis unreachable")
+
+    async def close(self) -> None:
+        return None
+
+
+def _text_update(update_id: int, text: str = "/start") -> types.Update:
+    return types.Update(
+        update_id=update_id,
+        message=types.Message(
+            message_id=update_id,
+            date=datetime.now(timezone.utc),
+            chat=types.Chat(id=42, type="private"),
+            from_user=types.User(id=42, is_bot=False, first_name="Ada"),
+            text=text,
+        ),
+    )
 
 
 def test_p0_1_request_identity_resolves_client_ip_behind_docker_bridge() -> None:
@@ -26,25 +61,73 @@ def test_p0_1_request_identity_resolves_client_ip_behind_docker_bridge() -> None
 
 
 @pytest.mark.asyncio
-async def test_p0_2_observability_logs_failure_when_error_handler_swallows(
+async def test_p0_2_observability_logs_error_when_fsm_storage_fails_in_real_dispatcher(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    middleware = BotObservabilityMiddleware()
-    update = types.Update(update_id=4242)
+    dp = Dispatcher(storage=_BrokenFsmStorage())
+    dp.update.outer_middleware(BotObservabilityMiddleware())
+    dp.errors.register(mark_update_error_handled)
 
-    async def failing_handler(event: types.TelegramObject, data: dict) -> bool:
-        err = RuntimeError("simulated handler crash")
-        return await mark_update_error_handled(
-            types.ErrorEvent(update=update, exception=err)
-        )
+    @dp.message()
+    async def unreachable_handler(message: types.Message) -> None:
+        raise AssertionError("handler should not run when FSM storage fails")
 
-    with caplog.at_level(logging.INFO, logger="bot.observability"):
-        result = await middleware(failing_handler, update, {})
+    bot = Bot("123456:TEST_TOKEN_FOR_LOCAL_ROUTING")
+    try:
+        with caplog.at_level(logging.INFO, logger="bot.middlewares.observability"):
+            result = await dp.feed_update(bot, _text_update(4242, "/start"))
+    finally:
+        await bot.session.close()
+        await dp.storage.close()
 
     assert result is True
-    messages = [record.getMessage() for record in caplog.records]
-    assert any("outcome=failure" in msg and "error_type=RuntimeError" in msg for msg in messages)
-    assert not any("outcome=success" in msg for msg in messages)
+    error_records = [
+        record
+        for record in caplog.records
+        if record.name == "bot.middlewares.observability"
+        and record.levelno == logging.ERROR
+    ]
+    assert len(error_records) == 1
+    assert "outcome=failure" in error_records[0].getMessage()
+    assert "error_type=ConnectionError" in error_records[0].getMessage()
+    assert not any(
+        "outcome=success" in record.getMessage() for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_p0_2_observability_logs_handler_crash_once_without_duplicate(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dp = Dispatcher()
+    dp.update.outer_middleware(BotObservabilityMiddleware())
+    dp.errors.register(mark_update_error_handled)
+
+    @dp.message()
+    async def crashing_handler(message: types.Message) -> None:
+        raise RuntimeError("simulated handler crash")
+
+    bot = Bot("123456:TEST_TOKEN_FOR_LOCAL_ROUTING")
+    try:
+        with caplog.at_level(logging.INFO, logger="bot.middlewares.observability"):
+            result = await dp.feed_update(bot, _text_update(4243, "/help"))
+    finally:
+        await bot.session.close()
+        await dp.storage.close()
+
+    assert result is True
+    error_records = [
+        record
+        for record in caplog.records
+        if record.name == "bot.middlewares.observability"
+        and record.levelno == logging.ERROR
+    ]
+    assert len(error_records) == 1
+    assert "outcome=failure" in error_records[0].getMessage()
+    assert "error_type=RuntimeError" in error_records[0].getMessage()
+    assert not any(
+        "outcome=success" in record.getMessage() for record in caplog.records
+    )
 
 
 @pytest.mark.asyncio

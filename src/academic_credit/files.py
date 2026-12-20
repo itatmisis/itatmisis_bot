@@ -16,6 +16,7 @@ from academic_credit.models import CreditError, MAX_ACHIEVEMENT_FILES
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 IMAGE_EXTENSIONS = {"PNG": "png", "JPEG": "jpg", "MPO": "jpg", "WEBP": "webp"}
+IMAGE_DECODE_SEMAPHORE = asyncio.Semaphore(2)
 log = logging.getLogger("uvicorn.error")
 
 
@@ -89,9 +90,15 @@ def file_path(root: Path, file: dict) -> Path:
 async def upload(
     service, user, record_id, content: bytes, name: str, category: str, root: Path
 ):
-    extension, content_type = await asyncio.to_thread(inspect_file, content)
     if category not in ("diploma", "presentation", "photo", "other"):
         raise CreditError("Неверный тип материала", 422)
+    preview = await service.record(record_id)
+    if preview["user_id"] != user.id or preview["kind"] != "achievement":
+        raise CreditError("Заявка не найдена", 404)
+    if preview["status"] not in ("draft", "revision"):
+        raise CreditError("Материалы отправленной версии нельзя изменять")
+    async with IMAGE_DECODE_SEMAPHORE:
+        extension, content_type = await asyncio.to_thread(inspect_file, content)
     identifier = uuid4()
     async with service.pool.acquire() as db, db.transaction():
         record = await service.record(record_id, db, True)

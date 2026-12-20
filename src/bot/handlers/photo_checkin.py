@@ -9,6 +9,8 @@ from aiogram.utils.i18n import gettext as _
 from community.attendance import AttendanceError, QrChallengeError
 from services.photo_checkin import PhotoCheckinError, PhotoCheckinService
 
+from .profile_states import ProfileForm
+
 router = Router(name="photo_checkin")
 log = logging.getLogger(__name__)
 
@@ -24,7 +26,7 @@ ERROR_MESSAGES = {
 
 
 @router.message(
-    StateFilter(None),
+    StateFilter(None, ProfileForm.editing),
     F.chat.type == ChatType.PRIVATE,
     F.photo | F.document.mime_type.in_({"image/jpeg", "image/png", "image/webp"}),
 )

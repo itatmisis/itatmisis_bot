@@ -154,6 +154,7 @@ if [[ -n "${BACKUP_AGE_RECIPIENT:-}" ]] && command -v age >/dev/null 2>&1; then
   tar --null --files-from="$config_list" -czf - \
     | age -r "$BACKUP_AGE_RECIPIENT" -o "$work_dir/config/server-config.tar.gz.age"
 else
+  echo "WARNING: BACKUP_AGE_RECIPIENT or age not configured; writing unencrypted server-config.tar.gz" >&2
   tar --null --files-from="$config_list" \
     -czf "$work_dir/config/server-config.tar.gz"
   chmod 600 "$work_dir/config/server-config.tar.gz"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 from community.notifications import (
     CommunityNotificationService,
@@ -221,6 +222,20 @@ class CommunityNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self.service.schedule_event_reminders(7, actor_id=99)
         self.assertEqual(occ_calls, 1)
         self.assertEqual(rec_calls, 1)
+
+    async def test_notify_and_reschedule_occurrence_reminders_avoid_n_plus_one(
+        self,
+    ) -> None:
+        self.repository.recipients = list(range(1, 21))
+        get_occurrence = AsyncMock(wraps=self.repository.get_occurrence)
+        self.repository.get_occurrence = get_occurrence  # type: ignore[method-assign]
+
+        await self.service.notify_occurrence_changed(5, actor_id=99, now=self.now)
+        self.assertEqual(get_occurrence.await_count, 1)
+
+        get_occurrence.reset_mock()
+        await self.service.reschedule_occurrence_reminders(5, actor_id=99, now=self.now)
+        self.assertEqual(get_occurrence.await_count, 1)
 
 
 if __name__ == "__main__":

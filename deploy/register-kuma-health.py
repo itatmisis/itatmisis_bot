@@ -13,7 +13,7 @@ import subprocess
 import time
 
 
-TARGET_CHECKS = ("community_runtime", "community_http")
+TARGET_CHECKS = ("community_runtime", "community_http", "tls_certificate")
 
 
 def main():

@@ -31,6 +31,10 @@ from utils.observability import correlation_scope, error_fields, safe_label
 log = logging.getLogger(__name__)
 
 
+class BroadcastAlreadyRunningError(RuntimeError):
+    """Raised when a broadcast is claimed while already executing in this process."""
+
+
 def delivery_failure(error: Exception) -> tuple[str, bool]:
     """Persist only safe categories; never save Telegram's raw description."""
     if isinstance(error, TelegramForbiddenError):
@@ -278,7 +282,9 @@ class BroadcastService:
 
     async def execute(self, broadcast_id: str) -> None:
         if broadcast_id in self._running_broadcasts:
-            return
+            raise BroadcastAlreadyRunningError(
+                f"Broadcast {broadcast_id} is already running"
+            )
         self._running_broadcasts.add(broadcast_id)
         try:
             await self._execute(broadcast_id)
@@ -364,12 +370,36 @@ class BroadcastService:
                 ),
                 return_exceptions=True,
             )
-            for item_result in batch_results:
-                if isinstance(item_result, Exception):
+            cancelled_error: asyncio.CancelledError | None = None
+            for delivery, item_result in zip(deliveries, batch_results, strict=True):
+                if isinstance(item_result, asyncio.CancelledError):
+                    if cancelled_error is None:
+                        cancelled_error = item_result
+                    continue
+                if isinstance(item_result, BaseException):
+                    if not isinstance(item_result, Exception):
+                        raise item_result
                     log.warning(
                         "event=broadcast_delivery outcome=unexpected_error error_type=%s",
                         type(item_result).__name__,
                     )
+                    user_id = getattr(delivery, "user_id", None)
+                    mark_failed = getattr(self.repository, "mark_failed", None)
+                    if user_id is not None and mark_failed is not None:
+                        try:
+                            await mark_failed(
+                                broadcast_id,
+                                user_id,
+                                f"unexpected:{type(item_result).__name__}",
+                            )
+                        except Exception as mark_error:
+                            log.warning(
+                                "event=broadcast_delivery outcome=mark_failed_error "
+                                "error_type=%s",
+                                type(mark_error).__name__,
+                            )
+            if cancelled_error is not None:
+                raise cancelled_error
 
         sent_count, failed_count = await self.repository.finish(
             broadcast_id, self.max_delivery_attempts

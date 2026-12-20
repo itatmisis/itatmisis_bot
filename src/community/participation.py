@@ -226,7 +226,7 @@ class ParticipationRepository(Protocol):
     async def get_event_scope(
         self,
         event_id: int,
-    ) -> tuple[int, int | None, int | None] | None:
+    ) -> tuple[int, int | None, int | None, int | None] | None:
         ...
 
     async def get_application_event_id(self, application_id: int) -> int | None:

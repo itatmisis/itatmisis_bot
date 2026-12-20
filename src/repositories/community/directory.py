@@ -95,6 +95,12 @@ class PostgresDirectoryRepository:
             JOIN profiles AS profile ON profile.user_id = user_account.id
             WHERE profile.public_profile = TRUE
               AND profile.public_profile_decided_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = user_account.id
+                    AND pdc.revoked_at IS NULL
+              )
               AND user_account.id <> $2
               AND ($4 = '' OR profile.looking_for @> ARRAY[$4]::TEXT[])
               AND ($5 = '' OR profile.can_help_with @> ARRAY[$5]::TEXT[])
@@ -162,6 +168,12 @@ class PostgresDirectoryRepository:
             ) AS facet
             WHERE profile.public_profile = TRUE
               AND profile.public_profile_decided_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = user_account.id
+                    AND pdc.revoked_at IS NULL
+              )
               AND user_account.id <> $1
             GROUP BY facet.kind, facet.tag
             """,
@@ -222,6 +234,12 @@ class PostgresDirectoryRepository:
             WHERE user_account.id = $1
               AND profile.public_profile = TRUE
               AND profile.public_profile_decided_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = user_account.id
+                    AND pdc.revoked_at IS NULL
+              )
             """,
             user_id,
         )
@@ -280,6 +298,12 @@ class PostgresDirectoryRepository:
             WHERE member.club_id = $1
               AND profile.public_profile = TRUE
               AND profile.public_profile_decided_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = user_account.id
+                    AND pdc.revoked_at IS NULL
+              )
             ORDER BY member.sort_order, member.id
             """,
             club_id,
@@ -313,11 +337,12 @@ class PostgresDirectoryRepository:
         return [AdminClubPageMember(**dict(row)) for row in rows]
 
     async def search_candidates(
-        self, *, query: str, limit: int = 30
+        self, *, query: str, limit: int = 15
     ) -> list[ClubMemberCandidate]:
         normalized = query.strip().lstrip("@").lower()
-        if not normalized:
+        if not normalized or (not normalized.isdigit() and len(normalized) < 3):
             return []
+        bounded_limit = max(1, min(limit, 15))
         rows = await self.pool.fetch(
             f"""
             SELECT user_account.id AS user_id,
@@ -328,18 +353,31 @@ class PostgresDirectoryRepository:
                    profile.public_profile_decided_at IS NOT NULL AS visibility_decided
             FROM telegram_users AS user_account
             LEFT JOIN profiles AS profile ON profile.user_id = user_account.id
-            WHERE user_account.id::text = $1
-               OR COALESCE(user_account.username, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(user_account.first_name, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(user_account.last_name, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(profile.fio, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(profile.educational_group, '') ILIKE '%' || $1 || '%'
+            WHERE EXISTS (
+                SELECT 1
+                FROM personal_data_consents AS pdc
+                WHERE pdc.user_id = user_account.id
+                  AND pdc.revoked_at IS NULL
+            )
+              AND (
+                  user_account.id::text = $1
+                  OR (
+                      char_length($1) >= 3
+                      AND (
+                          COALESCE(user_account.username, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(user_account.first_name, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(user_account.last_name, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(profile.fio, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(profile.educational_group, '') ILIKE '%' || $1 || '%'
+                      )
+                  )
+              )
             ORDER BY CASE WHEN user_account.id::text = $1 THEN 0 ELSE 1 END,
                      display_name
             LIMIT $2
             """,
             normalized,
-            limit,
+            bounded_limit,
         )
         return [ClubMemberCandidate(**dict(row)) for row in rows]
 

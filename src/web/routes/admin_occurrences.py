@@ -29,7 +29,7 @@ async def update_occurrence(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Occurrence not found"
         )
-    community_id, event_id, campaign_id, series_id = values
+    community_id, event_id, campaign_id, series_id, lead_club_id = values
     if not has_permission(
         user,
         "events.write",
@@ -38,6 +38,7 @@ async def update_occurrence(
             campaign_id=campaign_id,
             series_id=series_id,
             event_id=event_id,
+            club_id=lead_club_id,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")

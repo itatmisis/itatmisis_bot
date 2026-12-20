@@ -32,6 +32,7 @@ def main() -> None:
         access_log=False,
         # Preserve the privacy-safe application formatter installed above.
         log_config=None,
+        timeout_graceful_shutdown=15,
     )
 
 

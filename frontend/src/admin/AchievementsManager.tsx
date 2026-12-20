@@ -345,7 +345,7 @@ export function AchievementsManager() {
                   <article className="achievement-award-card" key={award.id}>
                     <span className="achievement-admin-thumb">{award.current_image_url ? <img src={award.current_image_url} alt="" /> : <Icon name="trophy" />}</span>
                     <span><strong>{award.achievement_title}</strong>{award.has_levels && <small>Уровень {award.current_level} из {award.max_level}{award.current_level_label ? ` · ${award.current_level_label}` : ""}</small>}<p>{award.reason}</p></span>
-                    <details><summary>История · {award.history.length}</summary><ol>{award.history.map((item) => <li key={item.id}><strong>{item.action === "promoted" ? `Повышение до уровня ${item.level}` : item.action === "granted" ? "Ачивка выдана" : "Ачивка отозвана"}</strong><span>{formatDateTime(item.created_at)}{item.actor_name ? ` · ${item.actor_name}` : ""}</span>{item.reason && <p>{item.reason}</p>}</li>)}</ol></details>
+                    {award.history && <details><summary>История · {award.history.length}</summary><ol>{award.history.map((item) => <li key={item.id}><strong>{item.action === "promoted" ? `Повышение до уровня ${item.level}` : item.action === "granted" ? "Ачивка выдана" : "Ачивка отозвана"}</strong><span>{formatDateTime(item.created_at)}{item.actor_name ? ` · ${item.actor_name}` : ""}</span>{item.reason && <p>{item.reason}</p>}</li>)}</ol></details>}
                   </article>
                 ))}
               </div>

@@ -258,6 +258,11 @@ async def profile_group(
             _("ProfileForm error group state"), reply_markup=base_menu_reply_key()
         )
         return
+    try:
+        validate_clean_text(value, field_label="Учебная группа")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
     await _finish_text_field(message, state, tg_user, "educational_group", value)
 
 
@@ -320,12 +325,20 @@ async def profile_skills(
             _("ProfileForm error skills state"), reply_markup=base_menu_reply_key()
         )
         return
+    skills = [part.strip() for part in message.text.split(",") if part.strip()]
+    try:
+        for skill in skills:
+            validate_clean_text(skill, field_label="Навыки")
+        validate_clean_text(message.text, field_label="Навыки")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
     await _finish_text_field(
         message,
         state,
         tg_user,
         "skills",
-        [part.strip() for part in message.text.split(",") if part.strip()],
+        skills,
     )
 
 
@@ -390,5 +403,10 @@ async def profile_company(
         await message.answer(
             _("ProfileForm error company state"), reply_markup=base_menu_reply_key()
         )
+        return
+    try:
+        validate_clean_text(message.text, field_label="Компания")
+    except ValueError as exc:
+        await message.answer(str(exc))
         return
     await _finish_text_field(message, state, tg_user, "company", message.text)

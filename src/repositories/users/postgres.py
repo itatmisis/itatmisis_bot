@@ -180,6 +180,12 @@ class UserRepositoryPostgres(UserRepositoryBase):
             FROM telegram_users AS tg
             LEFT JOIN profiles AS pr ON tg.id = pr.user_id
             WHERE tg.timestamp > $1
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = tg.id
+                    AND pdc.revoked_at IS NULL
+              )
             ORDER BY tg.timestamp
             """,
             timestamp_bound,

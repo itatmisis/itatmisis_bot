@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { saveBlob } from "../downloads";
 import type { Application, EventSummary, Team } from "../types";
@@ -35,7 +35,9 @@ export function ApplicationsManager({
   const [rejectionDraft, setRejectionDraft] = useState("");
   const [message, setMessage] = useState<string>();
   const [loading, setLoading] = useState(false);
+  const requestIdRef = useRef(0);
   const load = async (id: number) => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     try {
       const [applications, eventTeams, eventDetails] = await Promise.all([
@@ -43,17 +45,21 @@ export function ApplicationsManager({
         api.eventTeams(id),
         api.adminEvent(id),
       ]);
+      if (requestIdRef.current !== requestId) return;
       setItems(applications);
       setTeams(eventTeams);
       setDefaultRejectionMessage(eventDetails.rejection_message);
     } catch (reason) {
+      if (requestIdRef.current !== requestId) return;
       setMessage(
         reason instanceof Error
           ? reason.message
           : "Не удалось загрузить заявки",
       );
     } finally {
-      setLoading(false);
+      if (requestIdRef.current === requestId) {
+        setLoading(false);
+      }
     }
   };
   useEffect(() => {
@@ -65,7 +71,17 @@ export function ApplicationsManager({
     }
   }, [initialEventId, events]);
   useEffect(() => {
-    if (eventId) void load(eventId);
+    if (!eventId) {
+      requestIdRef.current += 1;
+      setItems([]);
+      setTeams([]);
+      setLoading(false);
+      return;
+    }
+    void load(eventId);
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [eventId]);
   const review = async (
     id: number,

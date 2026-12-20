@@ -8,6 +8,7 @@ import {
   BrandLogo,
   EmptyState,
   Icon,
+  LoadingState,
   formatDateTime,
   SectionHeading,
   StatusPill,
@@ -267,12 +268,19 @@ export function BroadcastManager() {
           <span>
             <strong>Тестовые группы</strong>
             <small>
-              {testGroups.length} групп · не входят в статистику массовых
-              рассылок
+              {testGroupsQuery.isPending
+                ? "Загружаем группы…"
+                : testGroupsQuery.isError
+                  ? "Не удалось загрузить группы"
+                  : `${testGroups.length} групп`}{" "}
+              · не входят в статистику массовых рассылок
             </small>
           </span>
-          <Icon className="admin-disclosure__chevron" name="chevron" />
+        <Icon className="admin-disclosure__chevron" name="chevron" />
         </summary>
+        {testGroupsQuery.isPending && (
+          <LoadingState label="Загружаем тестовые группы…" />
+        )}
         <form
           className="admin-form admin-form--inside"
           onSubmit={(event) => void createTestGroup(event)}
@@ -302,6 +310,22 @@ export function BroadcastManager() {
           </button>
         </form>
       </details>
+      {testGroupsQuery.isError && (
+        <div className="form-message error-text" role="alert">
+          <p>
+            {testGroupsQuery.error instanceof Error
+              ? testGroupsQuery.error.message
+              : "Не удалось загрузить тестовые группы."}
+          </p>
+          <button
+            className="secondary secondary--fit"
+            type="button"
+            onClick={() => void testGroupsQuery.refetch()}
+          >
+            Повторить
+          </button>
+        </div>
+      )}
       <form
         className="admin-form broadcast-form"
         onSubmit={(event) => void send(event)}
@@ -594,66 +618,93 @@ export function BroadcastManager() {
       </form>
       <SectionHeading
         title="Последние рассылки"
-        caption={`${items.length} записей`}
+        caption={
+          broadcastsQuery.isPending
+            ? "Загружаем…"
+            : broadcastsQuery.isError
+              ? "Не удалось загрузить рассылки"
+              : `${items.length} записей`
+        }
       />
-      <div className="admin-list">
-        {items.map((item) => (
-          <article className="admin-row broadcast-row" key={item.id}>
-            <div>
-              <div className="broadcast-row__meta">
-                <StatusPill tone={statusTone(item.status)}>
-                  {statusLabels[item.status] || item.status}
-                </StatusPill>
-                <span>{audienceLabels[item.audience] || item.audience}</span>
-                {item.alumni_relevant && (
-                  <StatusPill tone="neutral">Для выпускников</StatusPill>
-                )}
-              </div>
-              <strong>{plainText(item.message).slice(0, 120)}</strong>
-              <small>
-                <Icon name="clock" size={14} />
-                {item.status === "queued" &&
-                new Date(item.scheduled_at).getTime() > Date.now()
-                  ? `Отправится ${formatDateTime(item.scheduled_at)}`
-                  : `Время запуска: ${formatDateTime(item.scheduled_at)}`}
-              </small>
-            </div>
-            <div className="delivery-stat">
-              <strong>
-                {item.sent_count}/{item.recipient_count}
-              </strong>
-              <small>доставлено</small>
-              {item.failed_count > 0 && (
-                <details>
-                  <summary>{item.failed_count} ошибок</summary>
-                  {Object.entries(item.terminal_failures).map(
-                    ([reason, count]) => (
-                      <small key={reason}>
-                        {count} · {reason}
-                      </small>
-                    ),
+      {broadcastsQuery.isPending ? (
+        <LoadingState label="Загружаем рассылки…" />
+      ) : broadcastsQuery.isError ? (
+        <div className="form-message error-text" role="alert">
+          <p>
+            {broadcastsQuery.error instanceof Error
+              ? broadcastsQuery.error.message
+              : "Не удалось загрузить рассылки."}
+          </p>
+          <button
+            className="secondary secondary--fit"
+            type="button"
+            onClick={() => void broadcastsQuery.refetch()}
+          >
+            Повторить
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="admin-list">
+            {items.map((item) => (
+              <article className="admin-row broadcast-row" key={item.id}>
+                <div>
+                  <div className="broadcast-row__meta">
+                    <StatusPill tone={statusTone(item.status)}>
+                      {statusLabels[item.status] || item.status}
+                    </StatusPill>
+                    <span>{audienceLabels[item.audience] || item.audience}</span>
+                    {item.alumni_relevant && (
+                      <StatusPill tone="neutral">Для выпускников</StatusPill>
+                    )}
+                  </div>
+                  <strong>{plainText(item.message).slice(0, 120)}</strong>
+                  <small>
+                    <Icon name="clock" size={14} />
+                    {item.status === "queued" &&
+                    new Date(item.scheduled_at).getTime() > Date.now()
+                      ? `Отправится ${formatDateTime(item.scheduled_at)}`
+                      : `Время запуска: ${formatDateTime(item.scheduled_at)}`}
+                  </small>
+                </div>
+                <div className="delivery-stat">
+                  <strong>
+                    {item.sent_count}/{item.recipient_count}
+                  </strong>
+                  <small>доставлено</small>
+                  {item.failed_count > 0 && (
+                    <details>
+                      <summary>{item.failed_count} ошибок</summary>
+                      {Object.entries(item.terminal_failures).map(
+                        ([reason, count]) => (
+                          <small key={reason}>
+                            {count} · {reason}
+                          </small>
+                        ),
+                      )}
+                    </details>
                   )}
-                </details>
-              )}
-              {item.status === "queued" && (
-                <button
-                  className="button-danger-subtle"
-                  type="button"
-                  onClick={() => void cancel(item.id)}
-                >
-                  Отменить рассылку
-                </button>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
-      {!items.length && (
-        <EmptyState
-          icon="send"
-          title="Рассылок пока нет"
-          text="Запланированные и отправленные сообщения появятся здесь."
-        />
+                  {item.status === "queued" && (
+                    <button
+                      className="button-danger-subtle"
+                      type="button"
+                      onClick={() => void cancel(item.id)}
+                    >
+                      Отменить рассылку
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+          {!items.length && (
+            <EmptyState
+              icon="send"
+              title="Рассылок пока нет"
+              text="Запланированные и отправленные сообщения появятся здесь."
+            />
+          )}
+        </>
       )}
     </>
   );

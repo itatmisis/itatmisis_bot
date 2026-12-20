@@ -437,6 +437,7 @@ class CommunityNotificationService:
                     user_id,
                     actor_id=actor_id,
                     now=now,
+                    occurrence=occurrence,
                 )
 
     async def notify_application_status(

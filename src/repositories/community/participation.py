@@ -751,14 +751,34 @@ class PostgresParticipationRepository:
     async def get_event_scope(
         self,
         event_id: int,
-    ) -> tuple[int, int | None, int | None] | None:
+    ) -> tuple[int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
-            "SELECT community_id, campaign_id, series_id FROM events WHERE id = $1",
+            """
+            SELECT
+                event.community_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM events AS event
+            WHERE event.id = $1
+            """,
             event_id,
         )
         if row is None:
             return None
-        return row["community_id"], row["campaign_id"], row["series_id"]
+        return (
+            row["community_id"],
+            row["campaign_id"],
+            row["series_id"],
+            row["lead_club_id"],
+        )
 
     async def get_application_event_id(self, application_id: int) -> int | None:
         return await self.pool.fetchval(

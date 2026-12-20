@@ -7,6 +7,7 @@ import { attendanceHistoryKey, attendanceHistoryState, attendanceLocationFromSta
 import './personalAttendance.css';
 
 import { api, ApiError, authenticate, resumeCmsSession } from "./api";
+import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
 import { EventCalendar } from "./EventCalendar";
 import { EventFeedbackForm } from "./EventFeedbackForm";
 import { useLiveQr } from "./useLiveQr";
@@ -37,8 +38,6 @@ import type {
   ClubPageMember,
   Series,
   User,
-  OnboardingProgress,
-  OnboardingTaskProgress,
   AttendanceDisplaySnapshot
 } from "./types";
 import {
@@ -54,13 +53,15 @@ import {
   type IconName,
   LoadingState,
   SectionHeading,
-  StatusPill
+  StatusPill,
+  statusLabels
 } from "./ui";
 
 const AdminView = lazy(() => import("./AdminView").then((module) => ({ default: module.AdminView })));
 const MarkdownContent = lazy(() => import("./MarkdownContent").then((module) => ({ default: module.MarkdownContent })));
 
 type Tab = "today" | "events" | "knowledge" | "profile" | "admin";
+type CreditSummary = { available: number; pending: number; trial_available: boolean; accepting?: boolean };
 
 const KNOWLEDGE_HISTORY_DEPTH_KEY = "itamKnowledgeDepth";
 const APP_TAB_HISTORY_KEY = "itamTab";
@@ -264,84 +265,6 @@ function EventCard({ event, onOpen, featured = false, courseRegistered = false }
   );
 }
 
-function OnboardingCard({
-  progress,
-  onTask
-}: {
-  progress: OnboardingProgress;
-  onTask: (task: OnboardingTaskProgress) => void;
-}) {
-  const percent = progress.total_tasks
-    ? Math.round((progress.completed_tasks / progress.total_tasks) * 100)
-    : 100;
-  const issued = Boolean(progress.reward_issued_at);
-  const channelUrl = "https://t.me/itatmisis";
-  return (
-    <section className={`onboarding-card${progress.completed ? " onboarding-card--completed" : ""}`} aria-labelledby="onboarding-title">
-      <div className="onboarding-card__heading">
-        <span className="onboarding-card__icon"><Icon name={progress.completed ? "check" : "sparkles"} /></span>
-        <span><small>Маршрут первого дня</small><strong id="onboarding-title">{progress.title}</strong></span>
-        <StatusPill tone={progress.completed ? "success" : "accent"}>{progress.completed_tasks} из {progress.total_tasks}</StatusPill>
-      </div>
-      {progress.completed ? <div className="onboarding-complete">
-        <span className="onboarding-complete__icon"><Icon name="check" size={26} /></span>
-        <div className="onboarding-complete__copy">
-          <strong>Поздравляем, маршрут пройден</strong>
-          <p>Подпишись на канал ITAM, чтобы следить за новостями фестиваля и другими мероприятиями Института компьютерных наук</p>
-        </div>
-        <a
-          className="onboarding-complete__channel"
-          href={channelUrl}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(event) => {
-            if (!telegram()?.openTelegramLink) return;
-            event.preventDefault();
-            telegram()?.openTelegramLink?.(channelUrl);
-          }}
-        ><Icon name="send" size={17} />Подписаться на @itatmisis</a>
-        <small className="onboarding-complete__reward">{issued
-          ? "Стикеры уже выданы"
-          : `Покажи этот экран на стойке ITAM и получи ${progress.reward_title}`}</small>
-      </div> : <>
-        <p>{progress.description}</p>
-        <div className="onboarding-card__progress" aria-label={`Выполнено ${percent}%`}><span style={{ width: `${percent}%` }} /></div>
-        <div className="onboarding-task-list">
-        {progress.tasks.map((task) => {
-          const isStandCheckIn = task.id === "stand_checkins";
-          const className = [
-            "onboarding-task",
-            task.completed && "onboarding-task--done",
-            isStandCheckIn && !task.completed && "onboarding-task--scan"
-          ].filter(Boolean).join(" ");
-          return (
-            <button
-              aria-label={isStandCheckIn && !task.completed ? `${task.title}. Открыть сканер QR клуба` : undefined}
-              className={className}
-              disabled={task.completed}
-              key={task.id}
-              onClick={() => onTask(task)}
-              type="button"
-            >
-              <span className="onboarding-task__state"><Icon name={task.completed ? "check" : isStandCheckIn ? "qr" : "chevron"} size={16} /></span>
-              <span className="onboarding-task__copy">
-                <strong>{task.title}</strong>
-                {isStandCheckIn && !task.completed && <small>Нажми, чтобы отсканировать QR клуба</small>}
-              </span>
-              <span className="onboarding-task__meta">
-                {task.required > 1 && <small>{task.current} из {task.required}</small>}
-                {!task.completed && <Icon name="chevron" size={17} />}
-              </span>
-            </button>
-          );
-        })}
-        </div>
-        {progress.stands.length > 0 && <div className="onboarding-stands" aria-label="Стойки клубов">{progress.stands.map((stand) => <span className={stand.checked_in_at ? "onboarding-stand onboarding-stand--done" : "onboarding-stand"} key={stand.club_id}>{stand.club_logo_url ? <img src={stand.club_logo_url} alt="" /> : <Icon name="users" size={14} />}<span>{stand.club_title}</span>{stand.checked_in_at && <Icon name="check" size={13} />}</span>)}</div>}
-      </>}
-    </section>
-  );
-}
-
 function EventDialog({
   event,
   user,
@@ -355,7 +278,6 @@ function EventDialog({
   onPlanChanged,
   onApplicationChanged,
   initialApplication,
-  onOnboardingAction,
   courseRegistered
 }: {
   event: EventDetails;
@@ -370,7 +292,6 @@ function EventDialog({
   onPlanChanged: (occurrenceId: number, planned: boolean) => void;
   onApplicationChanged: (application: Application) => void;
   initialApplication?: Application;
-  onOnboardingAction: () => void;
   courseRegistered: boolean;
 }) {
   const occurrence = event.next_occurrence;
@@ -417,6 +338,9 @@ function EventDialog({
   const applicationCanBeWithdrawn = applicationIsActive && event.participation_policy !== "open"
     && event.occurrences.some((item) => item.status !== "cancelled" && Date.parse(item.starts_at) > Date.now());
 
+  const applicationAnswersRef = useRef(applicationAnswers);
+  applicationAnswersRef.current = applicationAnswers;
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
@@ -429,19 +353,25 @@ function EventDialog({
 
   useEffect(() => {
     if (!applicationFormOpen || !event.application_form.some((field) => field.type === "team_select")) return;
+    let active = true;
     void api.applicationFormOptions(event.id)
       .then((options) => {
+        if (!active) return;
         setTeamOptions(options.teams);
         const knownNames = new Set(options.teams.map((option) => option.value.toLocaleLowerCase("ru-RU")));
+        const currentAnswers = applicationAnswersRef.current;
         setCustomTeamFields(new Set(event.application_form
           .filter((field) => {
             if (field.type !== "team_select") return false;
-            const value = applicationAnswers[field.id]?.trim();
+            const value = currentAnswers[field.id]?.trim();
             return Boolean(value && value !== "__no_team__" && !knownNames.has(value.toLocaleLowerCase("ru-RU")));
           })
           .map((field) => field.id)));
       })
-      .catch((reason) => setApplicationError(reason instanceof Error ? reason.message : "Не удалось загрузить список команд"));
+      .catch((reason) => {
+        if (active) setApplicationError(reason instanceof Error ? reason.message : "Не удалось загрузить список команд");
+      });
+    return () => { active = false; };
   }, [application?.id, applicationFormOpen, event.application_form, event.id]);
 
   const togglePlan = async () => {
@@ -458,7 +388,6 @@ function EventDialog({
       });
       setPlanned(!planned);
       onPlanChanged(occurrence.id, !planned);
-      onOnboardingAction();
       hapticNotification("success");
     } catch (reason) {
       setApplicationError(reason instanceof Error ? reason.message : "Не удалось изменить планы");
@@ -681,7 +610,7 @@ function EventDialog({
   );
 }
 
-function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onOnboardingProgress }: { initialArticleId?: number; onOpenMentors: () => void; onDetailChange: (open: boolean) => void; onOnboardingProgress: (progress: OnboardingProgress | null) => void }) {
+function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange }: { initialArticleId?: number; onOpenMentors: () => void; onDetailChange: (open: boolean) => void }) {
   const [sections, setSections] = useState<KnowledgeSection[]>([]);
   const [allArticles, setAllArticles] = useState<KnowledgeArticleSummary[]>([]);
   const [section, setSection] = useState<string>();
@@ -690,10 +619,12 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const [busySeriesId, setBusySeriesId] = useState<number>();
   const [clubMembers, setClubMembers] = useState<ClubPageMember[]>([]);
   const [clubMemberDetail, setClubMemberDetail] = useState<PublicMemberProfile>();
   const articleTrailRef = useRef<KnowledgeArticle[]>([]);
   const articleDepthRef = useRef(0);
+  const articleRequestRef = useRef(0);
   const selected = articleStack.at(-1);
 
   const showArticle = useCallback((item: KnowledgeArticle) => {
@@ -705,6 +636,7 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
   }, []);
 
   const closeArticle = useCallback(() => {
+    articleRequestRef.current += 1;
     if (articleDepthRef.current <= 0) return;
     const nextDepth = articleDepthRef.current - 1;
     articleDepthRef.current = nextDepth;
@@ -713,6 +645,7 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
   }, []);
 
   const openMentors = useCallback(() => {
+    articleRequestRef.current += 1;
     const depth = articleDepthRef.current;
     articleDepthRef.current = 0;
     articleTrailRef.current = [];
@@ -722,36 +655,51 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
   }, [onOpenMentors]);
 
   const openArticle = async (articleId: number) => {
+    const requestId = ++articleRequestRef.current;
+    setError(undefined);
     try {
       const item = await api.article(articleId);
+      if (articleRequestRef.current !== requestId) return;
       showArticle(item);
       void api.track("knowledge_opened", "knowledge_article", articleId);
-      void api.recordOnboardingArticleView(articleId).then(onOnboardingProgress).catch(() => undefined);
+      void api.recordOnboardingArticleView(articleId).catch(() => undefined);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось открыть материал");
+      if (articleRequestRef.current === requestId) {
+        setError(reason instanceof Error ? reason.message : "Не удалось открыть материал");
+      }
     }
   };
 
   const openArticleBySlug = async (slug: string) => {
+    const requestId = ++articleRequestRef.current;
+    setError(undefined);
     try {
       const item = await api.articleBySlug(slug);
+      if (articleRequestRef.current !== requestId) return;
       showArticle(item);
       void api.track("knowledge_opened", "knowledge_article", item.id);
-      void api.recordOnboardingArticleView(item.id).then(onOnboardingProgress).catch(() => undefined);
+      void api.recordOnboardingArticleView(item.id).catch(() => undefined);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось открыть материал");
+      if (articleRequestRef.current === requestId) {
+        setError(reason instanceof Error ? reason.message : "Не удалось открыть материал");
+      }
     }
   };
 
   useEffect(() => {
-    window.history.replaceState(knowledgeHistoryState(0), "");
+    if (knowledgeHistoryDepth(window.history.state) !== articleDepthRef.current) {
+      window.history.replaceState(knowledgeHistoryState(articleDepthRef.current), "");
+    }
     const handlePopState = (event: PopStateEvent) => {
       const nextDepth = Math.min(knowledgeHistoryDepth(event.state), articleTrailRef.current.length);
       articleDepthRef.current = nextDepth;
       setArticleStack(articleTrailRef.current.slice(0, nextDepth));
     };
     window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
+    return () => {
+      articleRequestRef.current += 1;
+      window.removeEventListener("popstate", handlePopState);
+    };
   }, []);
 
   useEffect(() => {
@@ -826,9 +774,31 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
         index === items.length - 1 ? updated : item
       ));
       hapticNotification("success");
-      void api.onboardingProgress().then(onOnboardingProgress).catch(() => undefined);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось изменить подписку");
+    }
+  };
+
+  const toggleSeriesSubscription = async (course: Series) => {
+    if (busySeriesId === course.id) return;
+    setBusySeriesId(course.id);
+    setError(undefined);
+    try {
+      await api.subscribe("series", course.id, !course.subscribed);
+      if (!course.subscribed) {
+        void api.track("course_followed", "series", course.id, {
+          series_id: course.id,
+          club_id: course.attribution.lead_club_id,
+          properties: { target_type: "series" }
+        });
+      }
+      setCourseSeries((items) => items.map((item) => item.id === course.id ? { ...item, subscribed: !item.subscribed } : item));
+      hapticNotification("success");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось изменить подписку на курс");
+      hapticNotification("error");
+    } finally {
+      setBusySeriesId((current) => current === course.id ? undefined : current);
     }
   };
 
@@ -850,16 +820,18 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
         <span className="eyebrow">{sectionTitle}</span>
         <h1>{selected.title}</h1>
         {showSummary && <p className="knowledge-lead">{selected.summary}</p>}
-        <Suspense fallback={<LoadingState label="Открываем материал…" />}>
-          <MarkdownContent
-            onOpenArticle={(slug) => void openArticleBySlug(slug)}
-            tableOfContents={
-              selected.slug === "baza-znaniy-hakaton-kluba"
-            }
-          >
-            {selected.body || selected.summary}
-          </MarkdownContent>
-        </Suspense>
+        <ChunkErrorBoundary key={selected.id} section="knowledge_markdown" title="Не удалось открыть материал">
+          <Suspense fallback={<LoadingState label="Открываем материал…" />}>
+            <MarkdownContent
+              onOpenArticle={(slug) => void openArticleBySlug(slug)}
+              tableOfContents={
+                selected.slug === "baza-znaniy-hakaton-kluba"
+              }
+            >
+              {selected.body || selected.summary}
+            </MarkdownContent>
+          </Suspense>
+        </ChunkErrorBoundary>
         {clubMembers.length > 0 && <><SectionHeading title="Команда клуба" caption="Люди, к которым можно обратиться" /><div className="club-team-list">{clubMembers.map((member) => <button className="club-team-member" key={member.user_id} type="button" onClick={() => void api.member(member.user_id).then((profile) => { setClubMemberDetail(profile); window.scrollTo(0, 0); }).catch(() => setError("Не удалось открыть профиль участника"))}><MemberAvatar member={member} /><span><strong>{member.display_name}</strong><small>{member.title}{member.educational_group ? ` · ${member.educational_group}` : ""}</small></span><Icon name="chevron" size={16} /></button>)}</div></>}
         {selected.slug === "programma-mentorstva" && <button className="primary" onClick={openMentors} type="button"><Icon name="users" />Выбрать ментора</button>}
         {(selected.article_type === "club" || selected.article_type === "course") && <button className={`${selected.subscribed ? "secondary" : "primary"} knowledge-subscribe`} onClick={() => void toggleSubscription(selected)} type="button"><Icon name={selected.subscribed ? "check" : "bell"} />{selected.article_type === "course" ? (selected.subscribed ? "Вы записаны" : "Записаться на курс") : (selected.subscribed ? "Обновления включены" : "Подписаться на обновления")}</button>}
@@ -889,7 +861,7 @@ function KnowledgeCatalog({ initialArticleId, onOpenMentors, onDetailChange, onO
         {filterSections.map((item) => <button aria-pressed={section === item.slug} className={section === item.slug ? "chip chip--active" : "chip"} key={item.id} onClick={() => { setSection(item.slug); hapticSelection(); }} type="button">{knowledgeSectionLabel(item)}</button>)}
       </div>
       {error && <p className="form-message error-text" role="alert">{error}</p>}
-      {courseCatalogVisible && <><SectionHeading title="Регулярные курсы" caption="Запишитесь на курс — бот напомнит о занятиях и переносах" /><div className="horizontal-cards">{matchingCourses.map((course) => <article className="course-card" key={`series-${course.id}`}><span className="course-card__icon"><Icon name="book" /></span><StatusPill tone="accent">Регулярный курс</StatusPill><strong>{course.title}</strong><p>{course.summary || `${course.upcoming_occurrences} предстоящих занятий`}</p><button className="card-action" type="button" onClick={() => void api.subscribe("series", course.id, !course.subscribed).then(() => { if (!course.subscribed) void api.track("course_followed", "series", course.id, { series_id: course.id, club_id: course.attribution.lead_club_id, properties: { target_type: "series" } }); setCourseSeries((items) => items.map((item) => item.id === course.id ? { ...item, subscribed: !item.subscribed } : item)); hapticNotification("success"); })}><Icon name={course.subscribed ? "check" : "bell"} />{course.subscribed ? "Вы записаны" : "Записаться на курс"}</button></article>)}</div></>}
+      {courseCatalogVisible && <><SectionHeading title="Регулярные курсы" caption="Запишитесь на курс — бот напомнит о занятиях и переносах" /><div className="horizontal-cards">{matchingCourses.map((course) => <article className="course-card" key={`series-${course.id}`}><span className="course-card__icon"><Icon name="book" /></span><StatusPill tone="accent">Регулярный курс</StatusPill><strong>{course.title}</strong><p>{course.summary || `${course.upcoming_occurrences} предстоящих занятий`}</p><button className="card-action" disabled={busySeriesId === course.id} type="button" onClick={() => void toggleSeriesSubscription(course)}><Icon name={course.subscribed ? "check" : "bell"} />{course.subscribed ? "Вы записаны" : "Записаться на курс"}</button></article>)}</div></>}
       {(!courseCatalogVisible || articles.length > 0) && <SectionHeading title={query ? "Результаты поиска" : activeSectionLabel || "Все возможности"} caption={query ? `По запросу «${query}»` : activeSectionDescription || "Клубы, курсы, проекты и полезные материалы"} />}
       {loading ? <LoadingState label="Ищем возможности…" /> : articles.length > 0 && <div className="knowledge-grid">{articles.map((article) => { const articleSection = sections.find((item) => item.slug === article.section_slug); return <button className={`knowledge-card${article.cover_image_url ? " knowledge-card--image" : ""}${article.cover_image_url && article.article_type === "club" ? " knowledge-card--logo" : ""}`} key={article.id} onClick={() => void openArticle(article.id)} type="button">{article.cover_image_url && <img className="knowledge-card__cover" src={article.cover_image_url} alt="" loading="lazy" decoding="async" />}<span className="knowledge-card__icon"><Icon name={knowledgeIcons[article.article_type]} /></span><span className="eyebrow">{articleSection ? knowledgeSectionLabel(articleSection) : article.section_slug}</span><strong>{article.title}</strong><span>{article.summary}</span><span className="knowledge-card__more">Подробнее <Icon name="chevron" size={16} /></span></button>; })}</div>}
       {!loading && articles.length === 0 && !courseCatalogVisible && (query
@@ -1441,6 +1413,10 @@ function MentorsView({ onDetailChange }: { onDetailChange: (open: boolean) => vo
   const [showMatching, setShowMatching] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const [openingMentorId, setOpeningMentorId] = useState<number>();
+  const mentorRequestRef = useRef(0);
+
+  useEffect(() => () => { mentorRequestRef.current += 1; }, []);
 
   useEffect(() => {
     if (sectionTracked.current) return;
@@ -1480,6 +1456,25 @@ function MentorsView({ onDetailChange }: { onDetailChange: (open: boolean) => vo
   const blockingRequest = () => requests.find((item) => ["submitted", "matching", "contacted", "accepted"].includes(item.status)) || requests.find((item) => item.status !== "withdrawn" && Date.now() - Date.parse(item.created_at) < 7 * 24 * 60 * 60 * 1000);
   const registerRequest = (item: MentorshipRequest) => setRequests((items) => [item, ...items.filter((current) => current.id !== item.id)]);
   const registerWithdrawal = (requestId: number) => setRequests((items) => items.map((item) => item.id === requestId ? { ...item, status: "withdrawn" } : item));
+  const openMentor = async (mentor: MentorSummary, index: number) => {
+    const requestId = ++mentorRequestRef.current;
+    setOpeningMentorId(mentor.id);
+    setError(undefined);
+    try {
+      const item = await api.mentor(mentor.id);
+      if (mentorRequestRef.current !== requestId) return;
+      setSelected(item);
+      void api.track("mentor_opened", "mentor", mentor.id, {
+        properties: { visit_id: visitId, mentor_slug: mentor.slug, card_position: index + 1 }
+      });
+    } catch (reason) {
+      if (mentorRequestRef.current === requestId) {
+        setError(reason instanceof Error ? reason.message : "Не удалось открыть карточку ментора");
+      }
+    } finally {
+      if (mentorRequestRef.current === requestId) setOpeningMentorId(undefined);
+    }
+  };
 
   if (selected) {
     return <section className="page detail-page mentor-detail"><button className="back" onClick={() => setSelected(undefined)} type="button"><Icon name="arrow" />Все менторы</button><MentorAvatar mentor={selected} large /><span className="eyebrow">ITAM Alumni · Ментор</span><h1>{selected.display_name}</h1><div className="tag-list">{selected.specialties.map((item) => <span key={item}>{item}</span>)}</div><StatusPill tone={selected.availability_status === "closed" ? "neutral" : "success"}>{selected.availability_status === "open" ? "Принимает заявки" : selected.availability_status === "limited" ? "Количество мест ограничено" : "Новые заявки закрыты"}</StatusPill>{selected.bio && <><SectionHeading title="О менторе" /><p className="body-copy preline">{selected.bio}</p></>}{selected.work_experience && <><SectionHeading title="Опыт" /><p className="body-copy preline">{selected.work_experience}</p></>}{selected.help_topics && <><SectionHeading title="С чем поможет" /><p className="body-copy preline">{selected.help_topics}</p></>}{selected.audiences && <p className="mentor-audience"><Icon name="users" /><span><strong>Для кого</strong>{selected.audiences}</span></p>}{selected.formats.length > 0 && <div className="tag-list">{selected.formats.map((item) => <span key={item}>{item}</span>)}</div>}{selected.availability_status !== "closed" && <><SectionHeading title="Сформулируйте запрос" caption="Заявку сначала получит координатор программы" /><MentorshipRequestForm mentor={selected} existing={blockingRequest()} visitId={visitId} onCreated={registerRequest} onWithdrawn={registerWithdrawal} /></>}<div className="link-list">{selected.links.map((link) => <a className="link-button" href={link.url} key={link.url} rel="noopener noreferrer" target="_blank"><span>{link.label}</span><Icon name="external" /></a>)}{selected.source_url && <a className="secondary-source-link" href={selected.source_url} rel="noopener noreferrer" target="_blank">Архивная страница на info.itatmisis.ru <Icon name="external" size={14} /></a>}</div></section>;
@@ -1493,24 +1488,24 @@ function MentorsView({ onDetailChange }: { onDetailChange: (open: boolean) => vo
   const normalizedQuery = query.trim().toLocaleLowerCase("ru");
   const visible = mentors.filter((item) => (!specialty || item.specialties.includes(specialty)) && (!normalizedQuery || `${item.display_name} ${item.headline} ${item.specialties.join(" ")}`.toLocaleLowerCase("ru").includes(normalizedQuery)));
 
-  return <section className="page"><div className="page-title"><span className="eyebrow">ITAM Alumni</span><h1>Найдите своего ментора</h1><p>Выпускники помогают с карьерой, технологиями и выбором профессионального трека</p></div><button className="matching-card" type="button" onClick={() => setShowMatching(true)}><span><small>Не знаете, кого выбрать?</small><strong>Опишите запрос — мы подберём</strong></span><Icon name="chevron" /></button><label className="search-field"><Icon name="search" /><span className="visually-hidden">Поиск ментора</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Имя или направление" /></label><div className="chips" role="group" aria-label="Специализации менторов"><button aria-pressed={!specialty} className={!specialty ? "chip chip--active" : "chip"} onClick={() => setSpecialty(undefined)} type="button">Все</button>{specialties.map((item) => <button aria-pressed={specialty === item} className={specialty === item ? "chip chip--active" : "chip"} onClick={() => setSpecialty(item)} type="button" key={item}>{item}</button>)}</div>{error && <p className="form-message error-text" role="alert">{error}</p>}<SectionHeading title="Менторы" caption={`${visible.length} ${pluralize(visible.length, "специалист", "специалиста", "специалистов")}`} />{loading ? <LoadingState label="Загружаем менторов…" /> : <div className="mentor-grid">{visible.map((mentor, index) => <button className="mentor-card" type="button" key={mentor.id} onClick={() => void api.mentor(mentor.id).then((item) => { setSelected(item); void api.track("mentor_opened", "mentor", mentor.id, { properties: { visit_id: visitId, mentor_slug: mentor.slug, card_position: index + 1 } }); })}><MentorAvatar mentor={mentor} /><span className="mentor-card__identity"><strong>{mentor.display_name}</strong><small>{mentor.headline}</small><span className="tag-list mentor-card__tags">{mentor.specialties.slice(0, 4).map((item) => <span key={item}>{item}</span>)}</span></span><span className={`availability-dot availability-dot--${mentor.availability_status}`} aria-label={mentor.availability_status === "closed" ? "Заявки закрыты" : "Принимает заявки"} /><span className="mentor-card__more">Подробнее <Icon name="chevron" size={16} /></span></button>)}</div>}{!loading && !visible.length && <EmptyState icon="search" title="Ментор не найден" text="Попробуйте другое направление или оставьте заявку на подбор" />}</section>;
+  return <section className="page"><div className="page-title"><span className="eyebrow">ITAM Alumni</span><h1>Найдите своего ментора</h1><p>Выпускники помогают с карьерой, технологиями и выбором профессионального трека</p></div><button className="matching-card" type="button" onClick={() => setShowMatching(true)}><span><small>Не знаете, кого выбрать?</small><strong>Опишите запрос — мы подберём</strong></span><Icon name="chevron" /></button><label className="search-field"><Icon name="search" /><span className="visually-hidden">Поиск ментора</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Имя или направление" /></label><div className="chips" role="group" aria-label="Специализации менторов"><button aria-pressed={!specialty} className={!specialty ? "chip chip--active" : "chip"} onClick={() => setSpecialty(undefined)} type="button">Все</button>{specialties.map((item) => <button aria-pressed={specialty === item} className={specialty === item ? "chip chip--active" : "chip"} onClick={() => setSpecialty(item)} type="button" key={item}>{item}</button>)}</div>{error && <p className="form-message error-text" role="alert">{error}</p>}<SectionHeading title="Менторы" caption={`${visible.length} ${pluralize(visible.length, "специалист", "специалиста", "специалистов")}`} />{loading ? <LoadingState label="Загружаем менторов…" /> : <div className="mentor-grid">{visible.map((mentor, index) => <button className="mentor-card" disabled={openingMentorId === mentor.id} type="button" key={mentor.id} onClick={() => void openMentor(mentor, index)}><MentorAvatar mentor={mentor} /><span className="mentor-card__identity"><strong>{mentor.display_name}</strong><small>{mentor.headline}</small><span className="tag-list mentor-card__tags">{mentor.specialties.slice(0, 4).map((item) => <span key={item}>{item}</span>)}</span></span><span className={`availability-dot availability-dot--${mentor.availability_status}`} aria-label={mentor.availability_status === "closed" ? "Заявки закрыты" : "Принимает заявки"} /><span className="mentor-card__more">Подробнее <Icon name="chevron" size={16} /></span></button>)}</div>}{!loading && !visible.length && <EmptyState icon="search" title="Ментор не найден" text="Попробуйте другое направление или оставьте заявку на подбор" />}</section>;
 }
 
-function KnowledgeView({ initialArticleId, onDetailChange, onOnboardingProgress }: { initialArticleId?: number; onDetailChange: (open: boolean) => void; onOnboardingProgress: (progress: OnboardingProgress | null) => void }) {
+function KnowledgeView({ initialArticleId, onDetailChange }: { initialArticleId?: number; onDetailChange: (open: boolean) => void }) {
   const [mode, setMode] = useState<"catalog" | "mentors" | "people">("catalog");
   const [detailOpen, setDetailOpen] = useState(false);
   useEffect(() => onDetailChange(detailOpen), [detailOpen, onDetailChange]);
   useEffect(() => () => onDetailChange(false), [onDetailChange]);
-  return <div className="knowledge-hub">{!detailOpen && <div className="view-switch-sticky"><div className="view-switch view-switch--three" role="tablist" aria-label="Раздел возможностей"><button role="tab" aria-selected={mode === "catalog"} className={mode === "catalog" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("catalog"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="compass" />Витрина</button><button role="tab" aria-selected={mode === "mentors"} className={mode === "mentors" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("mentors"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="users" />Менторы</button><button role="tab" aria-selected={mode === "people"} className={mode === "people" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("people"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="search" />Люди</button></div></div>}{mode === "catalog" ? <KnowledgeCatalog initialArticleId={initialArticleId} onOpenMentors={() => { setMode("mentors"); setDetailOpen(false); }} onDetailChange={setDetailOpen} onOnboardingProgress={onOnboardingProgress} /> : mode === "mentors" ? <MentorsView onDetailChange={setDetailOpen} /> : <PeopleView onDetailChange={setDetailOpen} />}</div>;
+  return <div className="knowledge-hub">{!detailOpen && <div className="view-switch-sticky"><div className="view-switch view-switch--three" role="tablist" aria-label="Раздел возможностей"><button role="tab" aria-selected={mode === "catalog"} className={mode === "catalog" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("catalog"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="compass" />Витрина</button><button role="tab" aria-selected={mode === "mentors"} className={mode === "mentors" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("mentors"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="users" />Менторы</button><button role="tab" aria-selected={mode === "people"} className={mode === "people" ? "view-switch__item view-switch__item--active" : "view-switch__item"} onClick={() => { setMode("people"); setDetailOpen(false); hapticSelection(); }} type="button"><Icon name="search" />Люди</button></div></div>}{mode === "catalog" ? <KnowledgeCatalog initialArticleId={initialArticleId} onOpenMentors={() => { setMode("mentors"); setDetailOpen(false); }} onDetailChange={setDetailOpen} /> : mode === "mentors" ? <MentorsView onDetailChange={setDetailOpen} /> : <PeopleView onDetailChange={setDetailOpen} />}</div>;
 }
 
-function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen, onProfileSaved, onCredit, attendanceLocation, onAttendanceNavigate }: { attendanceLocation?: AttendanceLocation; onAttendanceNavigate: (location: AttendanceLocation) => void; user: User; events: EventSummary[]; creditSummary?: { available: number; pending: number; trial_available: boolean }; onOpen: (event: EventSummary) => void; onProfileSaved: (profile: User["profile"]) => void; onCredit: (startNew?: boolean | 'trial') => void }) {
-  const [localCreditSummary, setLocalCreditSummary] = useState<{ available: number; pending: number; trial_available: boolean }>();
+function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen, onProfileSaved, onCredit, attendanceLocation, onAttendanceNavigate }: { attendanceLocation?: AttendanceLocation; onAttendanceNavigate: (location: AttendanceLocation) => void; user: User; events: EventSummary[]; creditSummary?: CreditSummary; onOpen: (event: EventSummary) => void; onProfileSaved: (profile: User["profile"]) => void; onCredit: (startNew?: boolean | 'trial') => void }) {
+  const [localCreditSummary, setLocalCreditSummary] = useState<CreditSummary>();
   const creditSummary = sharedCreditSummary ?? localCreditSummary;
   useEffect(() => {
     if (sharedCreditSummary !== undefined) return;
     let active = true;
-    creditApi<{ available: number; pending: number; trial_available: boolean }>('/selection-summary').then(v => { if (active) setLocalCreditSummary(v); }).catch(() => undefined);
+    creditApi<CreditSummary>('/selection-summary').then(v => { if (active) setLocalCreditSummary(v); }).catch(() => undefined);
     return () => { active = false; };
   }, [sharedCreditSummary]);
   const [activity, setActivity] = useState<MyActivity>();
@@ -1519,10 +1514,14 @@ function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen,
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [mentorshipRequests, setMentorshipRequests] = useState<MentorshipRequest[]>([]);
+  const [withdrawingRequestId, setWithdrawingRequestId] = useState<number>();
   const [privacyRequests, setPrivacyRequests] = useState<PrivacyRequest[]>([]);
   const [appealOccurrenceId, setAppealOccurrenceId] = useState("");
   const [appealManualMode, setAppealManualMode] = useState(false);
   const [appealMessage, setAppealMessage] = useState("");
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealStatus, setAppealStatus] = useState<string>();
+  const [publicSaving, setPublicSaving] = useState(false);
   const appealOccurrenceOptions = useMemo(
     () => buildAppealOccurrenceOptions({
       attended: activity?.attended,
@@ -1577,27 +1576,59 @@ function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen,
 
   const createAttendanceAppeal = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (appealBusy || !appealOccurrenceId || appealMessage.trim().length < 5) return;
+    setAppealBusy(true);
+    setAppealStatus(undefined);
+    setError(undefined);
     try {
       const created = await api.createPrivacyRequest(
         "attendance_appeal",
         Number(appealOccurrenceId),
-        appealMessage
+        appealMessage.trim()
       );
       setPrivacyRequests((items) => [created, ...items]);
       setAppealOccurrenceId("");
+      setAppealManualMode(false);
       setAppealMessage("");
+      setAppealStatus("Апелляция отправлена. Организаторы проверят обращение и обновят статус ниже.");
+      hapticNotification("success");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось отправить апелляцию");
+      hapticNotification("error");
+    } finally {
+      setAppealBusy(false);
     }
   };
 
   const togglePublic = async () => {
+    if (publicSaving) return;
+    setPublicSaving(true);
     try {
       const updated = await api.updateProfile({ public_profile: !profile.public_profile });
       setProfile(updated);
+      onProfileSaved(updated);
+      setError(undefined);
       hapticNotification("success");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить настройку");
+    } finally {
+      setPublicSaving(false);
+    }
+  };
+
+  const withdrawMentorshipRequest = async (requestId: number) => {
+    if (withdrawingRequestId === requestId) return;
+    setWithdrawingRequestId(requestId);
+    setError(undefined);
+    try {
+      await api.withdrawMentorshipRequest(requestId);
+      setMentorshipRequests((items) => items.map((request) => request.id === requestId ? { ...request, status: "withdrawn" } : request));
+      hapticNotification("success");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось отозвать заявку");
+      hapticNotification("error");
+    } finally {
+      setWithdrawingRequestId((current) => current === requestId ? undefined : current);
     }
   };
 
@@ -1646,21 +1677,27 @@ function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen,
 
 
   const displayName = profile.public_name || telegramName;
-  if (attendanceLocation) return <Suspense fallback={<LoadingState label="Загружаем посещения…" />}><PersonalAttendance location={attendanceLocation} onNavigate={onAttendanceNavigate} onBack={() => window.history.back()} /></Suspense>;
+  if (attendanceLocation) return (
+    <ChunkErrorBoundary key={attendanceLocation.kind} section="personal_attendance" title="Не удалось загрузить посещения">
+      <Suspense fallback={<LoadingState label="Загружаем посещения…" />}>
+        <PersonalAttendance location={attendanceLocation} onNavigate={onAttendanceNavigate} onBack={() => window.history.back()} />
+      </Suspense>
+    </ChunkErrorBoundary>
+  );
   return (
     <section className="page profile-page">
       <div className="profile-hero"><div className="avatar" aria-hidden="true">{displayName.trim().slice(0, 1).toUpperCase()}{user.photo_url && <img src={user.photo_url} alt="" loading="eager" decoding="async" referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.style.display = "none"; }} />}</div><div><span className="eyebrow">{profile.is_alumni ? "Выпускник ITAM" : "Профиль участника"}</span><h1>{displayName}</h1>{profile.educational_group && <p>Группа {profile.educational_group}</p>}</div></div>
       <section className="profile-credit-card" aria-labelledby="profile-credit-title">
         <div className="profile-credit-card__intro"><span className="profile-credit-card__icon"><Icon name="trophy" /></span><div><h2 id="profile-credit-title">Перезачёт предметов</h2><p>{creditSummary?.available ? `Можно выбрать предметы по достижениям: ${creditSummary.available}.` : creditSummary?.pending ? `Ожидают подтверждения комиссии: ${creditSummary.pending}.` : 'Загрузите результат соревнования и подтверждающие материалы.'}</p></div></div>
-        <div className="profile-credit-card__actions">{!!creditSummary?.available && <button className="primary" type="button" onClick={() => onCredit()}>Выбрать предметы ({creditSummary.available})</button>}<button className={creditSummary?.available ? "secondary" : "primary"} type="button" onClick={() => onCredit(true)}><Icon name="plus" />Подать достижение</button><button className="secondary" type="button" onClick={() => onCredit()}>Мои заявки</button>{creditSummary?.trial_available && <button className="secondary" type="button" onClick={() => onCredit('trial')}>🧪 Тест выбора предметов</button>}</div>
+        <div className="profile-credit-card__actions">{!!creditSummary?.available && <button className="primary" type="button" onClick={() => onCredit()}>Выбрать предметы ({creditSummary.available})</button>}{creditSummary?.accepting !== false && <button className={creditSummary?.available ? "secondary" : "primary"} type="button" onClick={() => onCredit(true)}><Icon name="plus" />Подать достижение</button>}<button className="secondary" type="button" onClick={() => onCredit()}>Мои заявки</button>{creditSummary?.trial_available && <button className="secondary" type="button" onClick={() => onCredit('trial')}>🧪 Тест выбора предметов</button>}</div>
       </section>
       <nav className="profile-attendance-nav" aria-label="Мои посещения"><button className="profile-attendance-link" type="button" onClick={() => onAttendanceNavigate({ kind: 'events' })}><Icon name="calendar" /><span><strong>Посещения мероприятий</strong><small>Мероприятия, на которых вы отметились</small></span><Icon name="chevron" size={18} /></button><button className="profile-attendance-link" type="button" onClick={() => onAttendanceNavigate({ kind: 'courses' })}><Icon name="book" /><span><strong>Посещения курсов</strong><small>Курсы и даты посещённых занятий</small></span><Icon name="chevron" size={18} /></button></nav>
       {error && <p className="form-message error-text" role="alert">{error}</p>}
       {loading && <LoadingState label="Загружаем профиль…" />}
       {achievements.length > 0 && <><SectionHeading title="Мои достижения" caption={`${achievements.length} ${pluralize(achievements.length, "ачивка", "ачивки", "ачивок")}`} /><div className="achievement-grid">{achievements.map((achievement) => <article className="achievement-card" key={achievement.slug}>{achievement.image_url && <img src={achievement.image_url} alt="" loading="lazy" />}<strong>{achievement.title}</strong>{achievement.has_levels && <small className="achievement-card__level">Уровень {achievement.level}{achievement.level_label ? ` · ${achievement.level_label}` : ""}</small>}{achievement.description && <p>{achievement.description}</p>}{achievement.reason && <small className="achievement-card__reason">{achievement.reason}</small>}</article>)}</div></>}
-      <div className="privacy-card privacy-card--profile-visibility"><span className="privacy-card__icon"><Icon name="users" /></span><div><strong>Публичный профиль</strong><p>Показывать профиль в поиске участников и на страницах клубов.</p></div><button className={`switch ${profile.public_profile ? "switch--on" : ""}`} type="button" role="switch" aria-checked={profile.public_profile} onClick={() => void togglePublic()}><span /></button></div>
+      <div className="privacy-card privacy-card--profile-visibility"><span className="privacy-card__icon"><Icon name="users" /></span><div><strong>Публичный профиль</strong><p>Показывать профиль в поиске участников и на страницах клубов.</p></div><button className={`switch ${profile.public_profile ? "switch--on" : ""}`} type="button" role="switch" aria-label="Публичный профиль" aria-checked={profile.public_profile} disabled={publicSaving} onClick={() => void togglePublic()}><span /></button></div>
       <details className="profile-editor"><summary><span><strong>Анкета профиля</strong><small>Имя, группа, интересы и плашки для знакомств</small></span><Icon name="chevron" size={17} /></summary><form onSubmit={(event) => void saveDirectoryProfile(event)}><label className="checkbox-label option-card"><input type="checkbox" checked={profileAlumni} onChange={(event) => setProfileAlumni(event.target.checked)} /><span><strong>Я выпускник</strong><small>Студенческие массовые уведомления отключатся. Сервисные сообщения по вашим записям сохранятся.</small></span></label><label>Имя в профиле<input maxLength={256} value={profileName} onChange={(event) => setProfileName(event.target.value)} placeholder={telegramName} autoComplete="nickname" /><small>Это имя видят другие участники в профиле и поиске. Можно указать псевдоним.</small></label><label>ФИО<input maxLength={256} value={profileFio} onChange={(event) => setProfileFio(event.target.value)} placeholder="Фамилия, имя и отчество (если есть)" autoComplete="name" /><small>Для организаторов и списков посещаемости. Другие участники не увидят ваше ФИО.</small></label><label>Учебная группа<input maxLength={100} value={profileGroup} onChange={(event) => setProfileGroup(event.target.value)} placeholder="Например, БИВТ-24-1" /></label><label>Коротко о себе<textarea maxLength={2000} value={profileBio} onChange={(event) => setProfileBio(event.target.value)} placeholder="Чем занимаетесь и с какими вопросами к вам можно обратиться" /></label><label>Интересы и темы<input maxLength={500} value={profileTopics} onChange={(event) => setProfileTopics(event.target.value)} placeholder="Python, дизайн, стажировки — через запятую" /><small>По этим темам вас смогут найти другие участники.</small></label><CollaborationPicker legend="Ищу в ITAM" description="Покажем эти запросы заметными плашками в каталоге." customPlaceholder="Например, фотографа" options={collaborationFacets.looking_for} value={profileLookingFor} onChange={setProfileLookingFor} /><CollaborationPicker legend="Могу помочь с" description="Другие участники смогут найти вас по опыту и навыкам." customPlaceholder="Например, видеомонтажом" options={collaborationFacets.can_help_with} value={profileCanHelpWith} onChange={setProfileCanHelpWith} /><button className="secondary" disabled={profileSaving} type="submit"><Icon name="check" />{profileSaving ? "Сохраняем…" : "Сохранить анкету"}</button></form></details>
-      {mentorshipRequests.length > 0 && <><SectionHeading title="Менторская программа" caption="Твои заявки" /><div className="mentorship-request-list">{mentorshipRequests.map((item) => <div className="mentorship-request-row" key={item.id}><span className="mentorship-status-card__icon"><Icon name={item.status === "accepted" || item.status === "completed" ? "check" : "clock"} /></span><span><strong>{mentorshipStatusLabels[item.status]}</strong><small>{item.mentor_name || "Подбор ментора"}</small></span>{["submitted", "matching", "contacted", "accepted"].includes(item.status) && <button type="button" onClick={() => void api.withdrawMentorshipRequest(item.id).then(() => setMentorshipRequests((items) => items.map((request) => request.id === item.id ? { ...request, status: "withdrawn" } : request)))}>Отозвать</button>}</div>)}</div></>}
+      {mentorshipRequests.length > 0 && <><SectionHeading title="Менторская программа" caption="Твои заявки" /><div className="mentorship-request-list">{mentorshipRequests.map((item) => <div className="mentorship-request-row" key={item.id}><span className="mentorship-status-card__icon"><Icon name={item.status === "accepted" || item.status === "completed" ? "check" : "clock"} /></span><span><strong>{mentorshipStatusLabels[item.status]}</strong><small>{item.mentor_name || "Подбор ментора"}</small></span>{["submitted", "matching", "contacted", "accepted"].includes(item.status) && <button disabled={withdrawingRequestId === item.id} type="button" onClick={() => void withdrawMentorshipRequest(item.id)}>{withdrawingRequestId === item.id ? "Отзываем…" : "Отозвать"}</button>}</div>)}</div></>}
       {Boolean(activity?.planned.length) && <><SectionHeading title="Ближайшие планы" caption="Бот напомнит перед началом" /><div className="stack">{activity?.planned.map((event) => <EventCard event={event} key={`planned-${event.id}`} onOpen={() => onOpen(event)} />)}</div></>}
       <details className="privacy-card privacy-card--appeal">
         <summary><strong>Оспорить посещение или баллы</strong><Icon name="chevron" size={17} /></summary>
@@ -1671,6 +1708,7 @@ function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen,
                 value={appealManualMode ? "__manual__" : appealOccurrenceId}
                 onChange={(event) => {
                   const value = event.target.value;
+                  setAppealStatus(undefined);
                   if (value === "__manual__") {
                     setAppealManualMode(true);
                     setAppealOccurrenceId("");
@@ -1692,14 +1730,15 @@ function ProfileView({ user, events, creditSummary: sharedCreditSummary, onOpen,
           )}
           {(appealManualMode || appealOccurrenceOptions.length === 0) && (
             <label>ID занятия
-              <input required type="number" min={1} value={appealOccurrenceId} onChange={(event) => setAppealOccurrenceId(event.target.value)} placeholder="Например, 142" />
+              <input required type="number" min={1} value={appealOccurrenceId} onChange={(event) => { setAppealOccurrenceId(event.target.value); setAppealStatus(undefined); }} placeholder="Например, 142" />
               <small>ID занятия можно посмотреть в истории посещений выше или уточнить у организатора курса/события.</small>
             </label>
           )}
-          <label>Что нужно проверить<textarea required minLength={5} maxLength={2000} value={appealMessage} onChange={(event) => setAppealMessage(event.target.value)} placeholder="Опиши посещение, начисление или отмену" /></label>
-          <button className="secondary" disabled={!appealOccurrenceId} type="submit">Отправить апелляцию</button>
+          <label>Что нужно проверить<textarea required minLength={5} maxLength={2000} value={appealMessage} onChange={(event) => { setAppealMessage(event.target.value); setAppealStatus(undefined); }} placeholder="Опиши посещение, начисление или отмену" /></label>
+          <button className="secondary" disabled={appealBusy || !appealOccurrenceId || appealMessage.trim().length < 5} type="submit">{appealBusy ? "Отправляем…" : "Отправить апелляцию"}</button>
+          {appealStatus && <p className="form-message" role="status">{appealStatus}</p>}
         </form>
-        {privacyRequests.filter((item) => item.request_type === "attendance_appeal").slice(0, 3).map((item) => <small key={item.id}>Занятие {item.subject_id} · {item.status}{item.resolution_note ? ` · ${item.resolution_note}` : ""}</small>)}
+        {privacyRequests.filter((item) => item.request_type === "attendance_appeal").slice(0, 3).map((item) => <small key={item.id}>Занятие {item.subject_id} · {statusLabels[item.status] || item.status}{item.resolution_note ? ` · ${item.resolution_note}` : ""}</small>)}
       </details>
       <section className="feedback-card" id="event-feedback" aria-labelledby="feedback-title">
         <div className="feedback-card__intro"><span className="feedback-card__icon"><Icon name="send" /></span><div><h2 id="feedback-title">Помоги сделать бот лучше</h2><p>Сообщения об ошибках и идеи очень важны: они помогают нам быстрее исправлять проблемы и улучшать бот.</p></div></div>
@@ -1899,7 +1938,8 @@ function MiniApp() {
   const checkInGuard = useRef(createCheckInGuard());
   const [checkInNotice, setCheckInNotice] = useState<string>();
   const [creditOpen, setCreditOpen] = useState<false | 'list' | 'new' | 'trial'>(() => new URLSearchParams(location.search).get('credit') === 'trial' ? 'trial' : new URLSearchParams(location.search).has('credit') ? 'list' : false);
-  const [creditSummary, setCreditSummary] = useState<{ available: number; pending: number; trial_available: boolean }>();
+  const [creditSummary, setCreditSummary] = useState<CreditSummary>();
+  const creditSummaryRequestRef = useRef(0);
   const [user, setUser] = useState<User>();
   const [events, setEvents] = useState<EventSummary[]>([]);
   const [eventClock, setEventClock] = useState(Date.now);
@@ -1924,7 +1964,6 @@ function MiniApp() {
   const [eventQuery, setEventQuery] = useState("");
   const [eventFilter, setEventFilter] = useState<"all" | "open" | "limited" | "planned">("all");
   const [editing, setEditing] = useState(false);
-  const [onboarding, setOnboarding] = useState<OnboardingProgress | null>(null);
   const tg = useMemo(() => telegram(), []);
   const initDataRef = useRef("");
   const launchHandledRef = useRef(false);
@@ -1961,15 +2000,16 @@ function MiniApp() {
     });
   }, []);
 
-  const refreshOnboarding = useCallback(async () => {
+  const refreshCreditSummary = useCallback(async () => {
+    if (CMS_PORTAL_MODE || !user?.personal_data_consent.accepted || !user.profile.public_profile_decided) return;
+    const requestId = ++creditSummaryRequestRef.current;
     try {
-      const progress = await api.onboardingProgress();
-      setOnboarding(progress);
-      return progress;
+      const value = await creditApi<CreditSummary>('/selection-summary');
+      if (creditSummaryRequestRef.current === requestId) setCreditSummary(value);
     } catch {
-      return null;
+      // Credit summary is an optional shortcut banner.
     }
-  }, []);
+  }, [user?.personal_data_consent.accepted, user?.profile.public_profile_decided]);
 
   useEffect(() => {
     const initialTab: Tab = CMS_PORTAL_MODE ? "admin" : "today";
@@ -2018,18 +2058,12 @@ function MiniApp() {
     // Telegram UI failures must never turn a saved attendance into a failed check-in.
     try { hapticNotification(succeeded ? "success" : "error"); } catch { /* Inline feedback remains visible. */ }
     try { tg?.showAlert(message); } catch { /* Another Telegram popup may already be open. */ }
-    if (succeeded) void refreshOnboarding();
-  }, [refreshOnboarding, tg]);
+  }, [tg]);
 
   useEffect(() => {
-    if (CMS_PORTAL_MODE || !user?.personal_data_consent.accepted || !user.profile.public_profile_decided) return;
-    void refreshOnboarding();
-    let active = true;
-    creditApi<{ available: number; pending: number; trial_available: boolean }>('/selection-summary')
-      .then((value) => { if (active) setCreditSummary(value); })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, [refreshOnboarding, user?.personal_data_consent.accepted, user?.profile.public_profile_decided]);
+    void refreshCreditSummary();
+    return () => { creditSummaryRequestRef.current += 1; };
+  }, [refreshCreditSummary]);
 
   useEffect(() => {
     if (CMS_PORTAL_MODE || tab !== "today" || !user?.personal_data_consent.accepted || !user.profile.public_profile_decided) return;
@@ -2299,13 +2333,6 @@ function MiniApp() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const openOnboardingTask = (task: OnboardingTaskProgress) => {
-    if (task.id === "profile") changeTab("profile");
-    else if (task.id === "club_subscription" || task.id === "article_views") changeTab("knowledge");
-    else if (task.id === "event_plans") changeTab("events");
-    else openScanner();
-  };
-
   const currentEvents = events.filter((event) => isCurrentEvent(event, eventClock));
   const homeEvents = currentEvents.filter((event) => event.event_type !== "club_stand");
   const myCourses = (courseSeries || []).filter((course) => course.subscribed);
@@ -2333,14 +2360,14 @@ function MiniApp() {
   useEffect(() => { if (!CMS_PORTAL_MODE && user?.personal_data_consent.accepted) void api.track("tab_opened", "tab", tab); }, [tab, user]);
 
   useEffect(() => {
-    const nestedViewOwnsBack = Boolean(selectedEvent || (tab === "knowledge" && knowledgeDetailOpen));
+    const nestedViewOwnsBack = Boolean(creditOpen || selectedEvent || (tab === "knowledge" && knowledgeDetailOpen));
     const rootOwnsBack = tab !== "today" && !nestedViewOwnsBack;
     if (!rootOwnsBack) return;
     return acquireTelegramBackButton(() => {
       hapticImpact("light");
       window.history.back();
     }, tg);
-  }, [knowledgeDetailOpen, selectedEvent, tab, tg]);
+  }, [creditOpen, knowledgeDetailOpen, selectedEvent, tab, tg]);
 
   if (loading) return <main className="state-screen state-screen--loading"><div className="brand-lockup"><BrandLogo /></div><LoadingState label="Собираем твой ITAM…" /></main>;
   const closeExpiredSession = () => {
@@ -2376,7 +2403,7 @@ function MiniApp() {
     runWhenIdle(() => void api.track("mini_app_opened", undefined, undefined, launchAttribution()));
   }} onSessionExpired={closeExpiredSession} />;
   if (!user) return <main className="state-screen"><div className="state-screen__icon"><Icon name="lock" size={28} /></div><strong>{CMS_PORTAL_MODE ? "Не удалось открыть управление" : "Не удалось открыть Mini App"}</strong><span>{error}</span><button className="secondary secondary--fit" type="button" onClick={retryBoot}>Повторить</button></main>;
-  if (CMS_PORTAL_MODE) return <main className="cms-portal-shell"><Suspense fallback={<LoadingState label="Загружаем управление…" />}><CmsAdminReady user={user} /></Suspense></main>;
+  if (CMS_PORTAL_MODE) return <main className="cms-portal-shell"><ChunkErrorBoundary section="cms_admin" title="Не удалось загрузить управление"><Suspense fallback={<LoadingState label="Загружаем управление…" />}><CmsAdminReady user={user} /></Suspense></ChunkErrorBoundary></main>;
   if (!user.profile.public_profile_decided) return <VisibilityGate user={user} onComplete={(profile) => setUser((current) => current ? { ...current, profile } : current)} />;
 
   const openCredit = (mode: false | 'list' | 'new' | 'trial', source: "today" | "profile") => {
@@ -2388,7 +2415,7 @@ function MiniApp() {
     setCreditOpen(mode);
   };
   const showHomeCreditBanner = Boolean(creditSummary && (creditSummary.available > 0 || creditSummary.pending > 0 || creditSummary.trial_available));
-  if (creditOpen) return <Suspense fallback={<LoadingState label="Загружаем достижения…" />}><StudentCredit trial={creditOpen === 'trial'} startNew={creditOpen === 'new'} onClose={() => setCreditOpen(false)} /></Suspense>;
+  if (creditOpen) return <ChunkErrorBoundary key={creditOpen} section="student_credit" title="Не удалось загрузить перезачёт" onClose={() => { setCreditOpen(false); void refreshCreditSummary(); }} closeLabel="← В ITAM"><Suspense fallback={<LoadingState label="Загружаем достижения…" />}><StudentCredit trial={creditOpen === 'trial'} startNew={creditOpen === 'new'} onClose={() => { setCreditOpen(false); void refreshCreditSummary(); }} /></Suspense></ChunkErrorBoundary>;
   return (
     <div className={`app-shell${editing ? " app-shell--editing" : ""}`}>
       <header className="topbar"><button className="brand-lockup" type="button" onClick={() => changeTab("today")} aria-label="На главную"><BrandLogo decorative /></button><span className="topbar__context">{tabMeta[tab].label}</span><button aria-label="Открыть сканер QR для чекина" className="scan" onClick={openScanner} type="button"><Icon name="qr" /><span>Чекин</span></button></header>
@@ -2411,7 +2438,9 @@ function MiniApp() {
                   <button className="primary" type="button" onClick={() => openCredit(creditSummary.available ? 'list' : creditSummary.trial_available && !creditSummary.pending ? 'trial' : 'list', "today")}>
                     {creditSummary.available ? `Выбрать предметы (${creditSummary.available})` : "Открыть перезачёт"}
                   </button>
-                  <button className="secondary" type="button" onClick={() => openCredit('new', "today")}><Icon name="plus" />Подать достижение</button>
+                  {creditSummary.accepting && (
+                    <button className="secondary" type="button" onClick={() => openCredit('new', "today")}><Icon name="plus" />Подать достижение</button>
+                  )}
                 </div>
               </section>
             )}
@@ -2439,9 +2468,9 @@ function MiniApp() {
                 : <EmptyState icon="search" title="Ничего не найдено" text="Измените запрос или посмотрите все события" action={<button className="secondary secondary--fit" type="button" onClick={() => { setEventFilter("all"); setEventQuery(""); }}>Показать всё</button>} />)}
           </section>
         </Activity>}
-        {visitedTabs.has("knowledge") && <Activity mode={tab === "knowledge" ? "visible" : "hidden"}><KnowledgeView initialArticleId={deepArticleId} key={knowledgeResetKey} onDetailChange={setKnowledgeDetailOpen} onOnboardingProgress={setOnboarding} /></Activity>}
-        {visitedTabs.has("profile") && <Activity mode={tab === "profile" ? "visible" : "hidden"}><ProfileView user={user} events={events} creditSummary={creditSummary} attendanceLocation={attendanceLocation} onAttendanceNavigate={openAttendance} onCredit={(startNew = false) => openCredit(startNew === 'trial' ? 'trial' : startNew ? 'new' : 'list', "profile")} onOpen={(event) => void openEvent(event)} onProfileSaved={(profile) => { setUser((current) => current ? { ...current, profile } : current); void refreshOnboarding(); }} /></Activity>}
-        {canAdmin && visitedTabs.has("admin") && <Activity mode={tab === "admin" ? "visible" : "hidden"}><Suspense fallback={<LoadingState label="Загружаем управление…" />}><AdminView user={user} /></Suspense></Activity>}
+        {visitedTabs.has("knowledge") && <Activity mode={tab === "knowledge" ? "visible" : "hidden"}><KnowledgeView initialArticleId={deepArticleId} key={knowledgeResetKey} onDetailChange={setKnowledgeDetailOpen} /></Activity>}
+        {visitedTabs.has("profile") && <Activity mode={tab === "profile" ? "visible" : "hidden"}><ProfileView user={user} events={events} creditSummary={creditSummary} attendanceLocation={attendanceLocation} onAttendanceNavigate={openAttendance} onCredit={(startNew = false) => openCredit(startNew === 'trial' ? 'trial' : startNew ? 'new' : 'list', "profile")} onOpen={(event) => void openEvent(event)} onProfileSaved={(profile) => setUser((current) => current ? { ...current, profile } : current)} /></Activity>}
+        {canAdmin && visitedTabs.has("admin") && <Activity mode={tab === "admin" ? "visible" : "hidden"}><ChunkErrorBoundary section="admin_view" title="Не удалось загрузить управление"><Suspense fallback={<LoadingState label="Загружаем управление…" />}><AdminView user={user} /></Suspense></ChunkErrorBoundary></Activity>}
       </main>
       <footer className="partner-footer">
         <span>При поддержке</span>
@@ -2450,7 +2479,7 @@ function MiniApp() {
         </a>
       </footer>
       <MainTabbar tabs={tabs} activeTab={tab} plannedCount={plannedCount} onChange={changeTab} />
-      {selectedEvent && <EventDialog key={selectedEvent.id} initialFeedbackOpen={eventFeedbackOpen} courseRegistered={selectedEvent.series_id !== null && myCourseIds.has(selectedEvent.series_id)} event={selectedEvent} user={user} tabs={tabs} activeTab={tab} plannedCount={plannedCount} onNavigate={changeTab} initialApplicationFormOpen={launchApplicationEventId() === selectedEvent.id} initialApplication={applicationsByEvent[selectedEvent.id]} onClose={closeEvent} onPlanChanged={updatePlan} onApplicationChanged={updateApplication} onOnboardingAction={() => void refreshOnboarding()} />}
+      {selectedEvent && <EventDialog key={selectedEvent.id} initialFeedbackOpen={eventFeedbackOpen} courseRegistered={selectedEvent.series_id !== null && myCourseIds.has(selectedEvent.series_id)} event={selectedEvent} user={user} tabs={tabs} activeTab={tab} plannedCount={plannedCount} onNavigate={changeTab} initialApplicationFormOpen={launchApplicationEventId() === selectedEvent.id} initialApplication={applicationsByEvent[selectedEvent.id]} onClose={closeEvent} onPlanChanged={updatePlan} onApplicationChanged={updateApplication} />}
     </div>
   );
 }

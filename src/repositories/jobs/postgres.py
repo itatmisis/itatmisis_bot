@@ -111,6 +111,19 @@ class ScheduledJobRepositoryPostgres:
             for row in rows
         ]
 
+    async def touch_lease(self, job_id: str) -> bool:
+        result = await self.pool.execute(
+            """
+            UPDATE scheduled_jobs
+            SET
+                locked_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1 AND status = 'running'
+            """,
+            job_id,
+        )
+        return result == "UPDATE 1"
+
     async def complete(self, job_id: str) -> None:
         await self.pool.execute("DELETE FROM scheduled_jobs WHERE id = $1", job_id)
 

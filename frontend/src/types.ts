@@ -222,7 +222,7 @@ export interface AchievementAward {
   current_image_url: string | null;
   awarded_at: string;
   revoked_at: string | null;
-  history: AchievementAwardHistory[];
+  history?: AchievementAwardHistory[];
 }
 
 export interface ClubPageMember {
@@ -800,7 +800,7 @@ export interface EventFeedbackRatings {
   overall_rating: number;
   organization_rating: number;
   usefulness_rating: number;
-  recommendation_rating: number;
+  recommendation_rating: number | null;
 }
 
 export interface UserFeedback {

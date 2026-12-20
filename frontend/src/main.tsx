@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 
 import App from "./App";
 import { appQueryClient } from "./queryClient";
-import { completeBoot, markBoot, recoverBoot, retryBoot, setBootVersion, stageBoot } from "./boot";
+import { completeBoot, isBootCompleted, markBoot, recoverBoot, retryBoot, setBootVersion, stageBoot } from "./boot";
 import "./styles.css";
 import "./deslop.css";
 import "./safe-area.css";
@@ -60,8 +60,10 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
 }
 
 window.addEventListener("vite:preloadError", (event) => {
-  event.preventDefault();
-  recoverBoot("module", "error");
+  if (!isBootCompleted()) {
+    event.preventDefault();
+    recoverBoot("module", "error");
+  }
 });
 
 function renderApp(): void {

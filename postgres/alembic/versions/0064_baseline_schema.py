@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 import re
 
-from alembic import op
+from alembic import context, op
 
 
 revision: str = "0064_baseline"
@@ -54,6 +54,25 @@ def discover_baseline_sql_files(
 
 def upgrade() -> None:
     migrations = discover_baseline_sql_files()
+    if context.is_offline_mode():
+        op.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version TEXT PRIMARY KEY,
+                applied_at TIMESTAMP WITH TIME ZONE NOT NULL
+                    DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        for path in migrations:
+            op.execute(path.read_text(encoding="utf-8"))
+            safe_version = path.name.replace("'", "''")
+            op.execute(
+                f"INSERT INTO schema_migrations (version) VALUES ('{safe_version}') "
+                "ON CONFLICT (version) DO NOTHING"
+            )
+        return
+
     sa_connection = op.get_bind()
     dbapi_connection = sa_connection.connection.dbapi_connection
     assert dbapi_connection is not None

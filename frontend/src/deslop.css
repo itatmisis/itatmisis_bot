@@ -247,7 +247,7 @@ h2 { font-size: 20px; line-height: 24px; letter-spacing: -.01em; }
   background: color-mix(in srgb, var(--elevation-1) 90%, transparent);
   backdrop-filter: blur(24px) saturate(180%);
 }
-.tab { min-height: 56px; border-radius: var(--ui-radius-18); font-size: 10px; font-weight: 500; }
+.tab { min-height: 56px; border-radius: var(--ui-radius-18); font-size: 11px; font-weight: 500; }
 .tab--active { background: var(--primary-10); color: var(--primary); }
 .tab > svg { width: 20px; height: 20px; }
 
@@ -496,8 +496,8 @@ h2 { font-size: 20px; line-height: 24px; letter-spacing: -.01em; }
   .event-card { grid-template-columns: 48px minmax(0, 1fr); padding: var(--ui-space-12); }
   .date-tile { min-height: 54px; }
   .event-card__summary { -webkit-line-clamp: 1; }
-  .tab { font-size: 9px; }
-  .tabbar--five .tab { font-size: 9px; }
+  .tab { font-size: 10.5px; }
+  .tabbar--five .tab { font-size: 10.5px; }
   .admin-nav__trigger { padding-inline: var(--ui-space-10); }
   .admin-nav--open .admin-nav__items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-nav__item strong { font-size: 11px; }

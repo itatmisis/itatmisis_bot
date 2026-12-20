@@ -16,15 +16,61 @@ export function AnalyticsPanel({ campaigns }: { campaigns: Campaign[] }) {
     "any" | "lead" | "participant"
   >("any");
   const [partnerFilter, setPartnerFilter] = useState("");
+  const [error, setError] = useState<string>();
+  const [retryKey, setRetryKey] = useState(0);
+  const [csvBusy, setCsvBusy] = useState(false);
+  const [csvError, setCsvError] = useState<string>();
   useEffect(() => {
-    void api.analytics(campaignId).then(setData);
-  }, [campaignId]);
+    let active = true;
+    setError(undefined);
+    void api
+      .analytics(campaignId)
+      .then((result) => {
+        if (active) setData(result);
+      })
+      .catch((reason) => {
+        if (active) {
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : "Не удалось загрузить аналитику",
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [campaignId, retryKey]);
   useEffect(() => {
+    let active = true;
     void api
       .attributionCatalog()
-      .then(setCatalog)
+      .then((result) => {
+        if (active) setCatalog(result);
+      })
       .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, []);
+  if (error && !data) {
+    return (
+      <EmptyState
+        icon="chart"
+        title="Не удалось загрузить аналитику"
+        text={error}
+        action={
+          <button
+            className="secondary secondary--fit"
+            type="button"
+            onClick={() => setRetryKey((value) => value + 1)}
+          >
+            Повторить
+          </button>
+        }
+      />
+    );
+  }
   if (!data) return <LoadingState label="Собираем аналитику…" />;
   const metrics: Array<[string, number, IconName, string]> = [
     [
@@ -62,14 +108,25 @@ export function AnalyticsPanel({ campaigns }: { campaigns: Campaign[] }) {
     ],
   ];
   const downloadCsv = async () => {
-    const blob = await api.analyticsCsv(campaignId, {
-      activity_origin: originFilter || undefined,
-      activity_type_id: activityTypeFilter || undefined,
-      club_id: clubFilter || undefined,
-      club_role: clubFilter ? clubRoleFilter : undefined,
-      partner_id: partnerFilter || undefined,
-    });
-    await saveBlob(blob, `itam-analytics-${campaignId || "all"}.csv`);
+    if (csvBusy) return;
+    setCsvBusy(true);
+    setCsvError(undefined);
+    try {
+      const blob = await api.analyticsCsv(campaignId, {
+        activity_origin: originFilter || undefined,
+        activity_type_id: activityTypeFilter || undefined,
+        club_id: clubFilter || undefined,
+        club_role: clubFilter ? clubRoleFilter : undefined,
+        partner_id: partnerFilter || undefined,
+      });
+      await saveBlob(blob, `itam-analytics-${campaignId || "all"}.csv`);
+    } catch (reason) {
+      setCsvError(
+        reason instanceof Error ? reason.message : "Не удалось выгрузить CSV",
+      );
+    } finally {
+      setCsvBusy(false);
+    }
   };
   const percent = (value: number | null) =>
     value === null ? "—" : `${value}%`;
@@ -124,14 +181,25 @@ export function AnalyticsPanel({ campaigns }: { campaigns: Campaign[] }) {
           </label>
           <button
             className="secondary"
+            disabled={csvBusy}
             type="button"
             onClick={() => void downloadCsv()}
           >
             <Icon name="external" />
-            CSV
+            {csvBusy ? "Выгружаем…" : "CSV"}
           </button>
         </div>
       </div>
+      {error && (
+        <p className="form-message error-text" role="alert">
+          {error}
+        </p>
+      )}
+      {csvError && (
+        <p className="form-message error-text" role="alert">
+          {csvError}
+        </p>
+      )}
       <details className="metric-definitions">
         <summary>Как считаются показатели</summary>
         <p>

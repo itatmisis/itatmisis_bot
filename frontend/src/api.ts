@@ -56,6 +56,7 @@ import type {
   AchievementAward
 } from "./types";
 import type { PreparedDownload } from "./downloads";
+import { appQueryClient } from "./queryClient";
 
 let token: string | undefined;
 export function getSessionToken(): string | undefined { return token; }
@@ -64,6 +65,7 @@ const getCache = new Map<string, { expiresAt: number; promise: Promise<unknown> 
 
 function clearGetCache(): void {
   getCache.clear();
+  void appQueryClient.invalidateQueries();
 }
 
 function requestHeaders(initial?: HeadersInit): Headers {
@@ -126,7 +128,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     }
     throw new ApiError(message, response.status, code, occurrenceId);
   }
-  if (method !== "GET" && path !== "/api/v1/analytics/events") clearGetCache();
+  if (
+    method !== "GET"
+    && path !== "/api/v1/analytics/events"
+    && !path.startsWith("/api/v1/me/onboarding/article-views/")
+  ) {
+    clearGetCache();
+  }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
@@ -176,6 +184,8 @@ export async function authenticate(
     })
   });
   token = session.token;
+  getCache.clear();
+  appQueryClient.clear();
   return {
     user: session.user,
     events: session.events,
@@ -186,6 +196,8 @@ export async function authenticate(
 
 export async function resumeCmsSession(signal?: AbortSignal): Promise<User> {
   token = undefined;
+  getCache.clear();
+  appQueryClient.clear();
   return request<User>("/api/v1/auth/me", { signal });
 }
 

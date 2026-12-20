@@ -94,7 +94,7 @@ export function EventWorkspace({
           canAttendance
             ? Promise.all(eventDetails.occurrences.map((item) => api.attendance(item.id))).then((items) => items.flat())
             : Promise.resolve([]),
-          api.eventFeedback(event.id),
+          canApplications || canAttendance ? api.eventFeedback(event.id) : Promise.resolve([]),
           canWrite ? api.attributionCatalog() : Promise.resolve(undefined),
         ]);
       if (applicationResult.status === "fulfilled") setApplications(applicationResult.value);
@@ -565,9 +565,13 @@ export function EventWorkspace({
             <button className="primary" disabled={campaignBusy || !broadcastMessage.trim() || !feedbackLink} type="button" onClick={() => void prepareFollowup()}><Icon name="users" />{campaignBusy ? "Проверяем…" : "Проверить получателей"}</button>
           )}
           </>}
-          <SectionHeading title="Ответы" caption={`${feedback.length} получено`} />
-          {!feedback.length && !loadIssues.includes("Обратная связь") && <EmptyState icon="chart" title="Отзывов пока нет" text="Ответы участников появятся здесь после отправки формы." />}
-          <div className="admin-list">{feedback.map((item) => <article className="admin-row" key={item.id}><div><strong>{item.user_name || item.user_id}</strong><small>{formatDateTime(item.created_at)}</small><FeedbackRatings item={item} />{item.message && <p>{item.message}</p>}</div></article>)}</div>
+          {(canApplications || canAttendance) && (
+            <>
+              <SectionHeading title="Ответы" caption={`${feedback.length} получено`} />
+              {!feedback.length && !loadIssues.includes("Обратная связь") && <EmptyState icon="chart" title="Отзывов пока нет" text="Ответы участников появятся здесь после отправки формы." />}
+              <div className="admin-list">{feedback.map((item) => <article className="admin-row" key={item.id}><div><strong>{item.user_name || item.user_id}</strong><small>{formatDateTime(item.created_at)}</small><FeedbackRatings item={item} />{item.message && <p>{item.message}</p>}</div></article>)}</div>
+            </>
+          )}
         </section>
       )}
     </div>

@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import type { Campaign, EventSummary, Series, User } from "./types";
-import { telegram } from "./telegram";
+import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
+import { acquireTelegramBackButton, telegram } from "./telegram";
 import { Icon, LoadingState, type IconName } from "./ui";
 import { userCan } from "./admin/shared";
 
@@ -160,9 +161,11 @@ const adminSectionMeta: Record<
 export function AdminView({ user }: { user: User }) {
   return user.roles.some(({ role }) => role === "external_consultant")
     ? (
-      <Suspense fallback={<LoadingState label="Загружаем кабинет…" />}>
-        <ConsultantView />
-      </Suspense>
+      <ChunkErrorBoundary section="consultant" title="Не удалось загрузить кабинет">
+        <Suspense fallback={<LoadingState label="Загружаем кабинет…" />}>
+          <ConsultantView />
+        </Suspense>
+      </ChunkErrorBoundary>
     )
     : <CommunityAdminView user={user} />;
 }
@@ -279,6 +282,10 @@ function CommunityAdminView({ user }: { user: User }) {
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, [leaveCheckin, selectedEvent]);
+  useEffect(() => {
+    if (!workspaceEvent) return;
+    return acquireTelegramBackButton(() => setWorkspaceEvent(undefined));
+  }, [workspaceEvent]);
   const navigation = useMemo(
     () =>
       [
@@ -467,6 +474,10 @@ function CommunityAdminView({ user }: { user: User }) {
           </div>
         </nav>
         <div className="admin-content">
+          <ChunkErrorBoundary
+            key={workspaceEvent ? `${section}:${workspaceEvent.id}` : section}
+            section={section}
+          >
           <Suspense fallback={<LoadingState label="Загружаем раздел…" />}>
           {section === "events" && workspaceEvent && (
             <EventWorkspace
@@ -602,6 +613,7 @@ function CommunityAdminView({ user }: { user: User }) {
             />
           )}
           </Suspense>
+          </ChunkErrorBoundary>
         </div>
       </div>
     </section>

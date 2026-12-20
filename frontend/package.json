@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test": "node --test tests/*.test.mjs",
     "test:boot": "node --test tests/boot-recovery.test.mjs",
     "test:mentorship": "node --test tests/mentorship-admin.test.mjs",
     "test:student": "node --test tests/student-helpers.test.mjs",

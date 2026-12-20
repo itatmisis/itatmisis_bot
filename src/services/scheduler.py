@@ -12,7 +12,7 @@ from aiogram import Bot
 from repositories.coworking import CoworkingRepositoryBase
 from repositories.jobs import ScheduledJob, ScheduledJobRepositoryPostgres
 from repositories.users import UserRepositoryBase
-from services.broadcasts import BroadcastService
+from services.broadcasts import BroadcastAlreadyRunningError, BroadcastService
 from utils.broadcast import send_broadcast
 from utils.worker_heartbeat import WorkerHeartbeat
 from utils.observability import (
@@ -44,6 +44,7 @@ class PersistentScheduler:
         max_attempts: int = 5,
         concurrency: int = 4,
         stale_after_seconds: float = 300.0,
+        lease_heartbeat_interval: float = 45.0,
         broadcasts: BroadcastService | None = None,
     ) -> None:
         self.jobs = jobs
@@ -55,10 +56,12 @@ class PersistentScheduler:
         self.max_attempts = max_attempts
         self.concurrency = concurrency
         self.stale_after_seconds = stale_after_seconds
+        self.lease_heartbeat_interval = lease_heartbeat_interval
         self.broadcasts = broadcasts
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._running_tasks: set[asyncio.Task[None]] = set()
+        self._active_job_ids: set[str] = set()
         self._last_saturation_log = 0.0
         self._claim_failure_count = 0
         self._last_claim_failure_log = 0.0
@@ -250,8 +253,18 @@ class PersistentScheduler:
                     len(self._running_tasks),
                 )
             for job in jobs:
+                if job.id in self._active_job_ids:
+                    log.warning(
+                        "event=scheduler_job stage=claim outcome=duplicate_active "
+                        "job_kind=%s attempt=%s",
+                        safe_label(job.kind, limit=32),
+                        job.attempts,
+                    )
+                    continue
+                self._active_job_ids.add(job.id)
                 task = asyncio.create_task(
-                    self._execute_safely(job), name="scheduled-job"
+                    self._execute_safely(job, _claimed_active=True),
+                    name="scheduled-job",
                 )
                 self._running_tasks.add(task)
             if jobs:
@@ -306,89 +319,143 @@ class PersistentScheduler:
         except TimeoutError:
             pass
 
-    async def _execute_safely(self, job: ScheduledJob) -> None:
-        with correlation_scope("job"):
-            started_at = time.monotonic()
-            job_kind = safe_label(job.kind, limit=32)
-            lag_s = max(
-                0,
-                round(
-                    (
-                        datetime.now(timezone.utc) - self._to_utc(job.run_at)
-                    ).total_seconds()
-                ),
-            )
-            log.info(
-                "event=scheduler_job stage=start job_kind=%s attempt=%s lag_s=%s",
-                job_kind,
-                job.attempts,
-                lag_s,
-            )
+    async def _lease_heartbeat(self, job_id: str, job_kind: str) -> None:
+        touch_lease = getattr(self.jobs, "touch_lease", None)
+        if touch_lease is None:
+            return
+        interval = min(
+            self.lease_heartbeat_interval,
+            max(1.0, self.stale_after_seconds / 3.0),
+        )
+        while True:
+            await asyncio.sleep(interval)
             try:
-                await self._execute(job)
+                await touch_lease(job_id)
+            except asyncio.CancelledError:
+                raise
             except Exception as error:
-                terminal = job.attempts >= self.max_attempts
-                retry_delay = min(30.0 * (2 ** (job.attempts - 1)), 600.0)
                 error_type, location = error_fields(error)
-                log.error(
-                    "event=scheduler_job stage=finish outcome=%s job_kind=%s "
-                    "attempt=%s max_attempts=%s retry_delay_s=%s duration_ms=%s "
+                log.warning(
+                    "event=scheduler_lease outcome=failure job_kind=%s "
                     "error_type=%s error_location=%s",
-                    "failed" if terminal else "retry",
                     job_kind,
-                    job.attempts,
-                    self.max_attempts,
-                    0 if terminal else retry_delay,
-                    max(0, round((time.monotonic() - started_at) * 1000)),
                     error_type,
                     location,
                 )
-                if (
-                    terminal
-                    and job.kind == BROADCAST_JOB
-                    and self.broadcasts is not None
-                    and job.payload.get("broadcast_id") is not None
-                ):
-                    try:
-                        await self.broadcasts.fail(
-                            str(job.payload["broadcast_id"]), error_summary(error)
-                        )
-                    except Exception as state_error:
-                        state_error_type, state_location = error_fields(state_error)
-                        log.error(
-                            "event=broadcast_state outcome=mark_failed_error "
-                            "error_type=%s error_location=%s",
-                            state_error_type,
-                            state_location,
-                        )
-                await self.jobs.retry_or_fail(
-                    job.id,
-                    error_summary(error),
+
+    async def _execute_safely(
+        self, job: ScheduledJob, *, _claimed_active: bool = False
+    ) -> None:
+        job_kind = safe_label(job.kind, limit=32)
+        if not _claimed_active:
+            if job.id in self._active_job_ids:
+                log.warning(
+                    "event=scheduler_job stage=start outcome=duplicate_active "
+                    "job_kind=%s attempt=%s",
+                    job_kind,
                     job.attempts,
-                    self.max_attempts,
-                    retry_delay,
                 )
                 return
-
-            try:
-                await self.jobs.complete(job.id)
-            except Exception as error:
-                error_type, location = error_fields(error)
-                log.error(
-                    "event=scheduler_job stage=ack outcome=failure job_kind=%s "
-                    "error_type=%s error_location=%s",
-                    job_kind,
-                    error_type,
-                    location,
+            self._active_job_ids.add(job.id)
+        heartbeat_task = asyncio.create_task(
+            self._lease_heartbeat(job.id, job_kind),
+            name=f"scheduler-lease-{job.id}",
+        )
+        try:
+            with correlation_scope("job"):
+                started_at = time.monotonic()
+                lag_s = max(
+                    0,
+                    round(
+                        (
+                            datetime.now(timezone.utc) - self._to_utc(job.run_at)
+                        ).total_seconds()
+                    ),
                 )
-                raise
-            log.info(
-                "event=scheduler_job stage=finish outcome=success job_kind=%s "
-                "attempt=%s duration_ms=%s",
-                job_kind,
-                job.attempts,
-                max(0, round((time.monotonic() - started_at) * 1000)),
-            )
+                log.info(
+                    "event=scheduler_job stage=start job_kind=%s attempt=%s lag_s=%s",
+                    job_kind,
+                    job.attempts,
+                    lag_s,
+                )
+                try:
+                    await self._execute(job)
+                except BroadcastAlreadyRunningError:
+                    log.warning(
+                        "event=scheduler_job stage=finish outcome=already_running "
+                        "job_kind=%s attempt=%s duration_ms=%s",
+                        job_kind,
+                        job.attempts,
+                        max(0, round((time.monotonic() - started_at) * 1000)),
+                    )
+                    return
+                except Exception as error:
+                    terminal = job.attempts >= self.max_attempts
+                    retry_delay = min(30.0 * (2 ** (job.attempts - 1)), 600.0)
+                    error_type, location = error_fields(error)
+                    log.error(
+                        "event=scheduler_job stage=finish outcome=%s job_kind=%s "
+                        "attempt=%s max_attempts=%s retry_delay_s=%s duration_ms=%s "
+                        "error_type=%s error_location=%s",
+                        "failed" if terminal else "retry",
+                        job_kind,
+                        job.attempts,
+                        self.max_attempts,
+                        0 if terminal else retry_delay,
+                        max(0, round((time.monotonic() - started_at) * 1000)),
+                        error_type,
+                        location,
+                    )
+                    if (
+                        terminal
+                        and job.kind == BROADCAST_JOB
+                        and self.broadcasts is not None
+                        and job.payload.get("broadcast_id") is not None
+                    ):
+                        try:
+                            await self.broadcasts.fail(
+                                str(job.payload["broadcast_id"]), error_summary(error)
+                            )
+                        except Exception as state_error:
+                            state_error_type, state_location = error_fields(state_error)
+                            log.error(
+                                "event=broadcast_state outcome=mark_failed_error "
+                                "error_type=%s error_location=%s",
+                                state_error_type,
+                                state_location,
+                            )
+                    await self.jobs.retry_or_fail(
+                        job.id,
+                        error_summary(error),
+                        job.attempts,
+                        self.max_attempts,
+                        retry_delay,
+                    )
+                    return
+
+                try:
+                    await self.jobs.complete(job.id)
+                except Exception as error:
+                    error_type, location = error_fields(error)
+                    log.error(
+                        "event=scheduler_job stage=ack outcome=failure job_kind=%s "
+                        "error_type=%s error_location=%s",
+                        job_kind,
+                        error_type,
+                        location,
+                    )
+                    raise
+                log.info(
+                    "event=scheduler_job stage=finish outcome=success job_kind=%s "
+                    "attempt=%s duration_ms=%s",
+                    job_kind,
+                    job.attempts,
+                    max(0, round((time.monotonic() - started_at) * 1000)),
+                )
+        finally:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            self._active_job_ids.discard(job.id)
 
     async def _execute(self, job: ScheduledJob) -> None:
         if job.kind == BROADCAST_JOB:

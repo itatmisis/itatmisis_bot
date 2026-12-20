@@ -178,6 +178,11 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         )
         storage = RedisStorage.from_url(
             settings.redis_dsn(),
+            connection_kwargs={
+                "socket_connect_timeout": 1.0,
+                "socket_timeout": 2.0,
+                "health_check_interval": 30,
+            },
             state_ttl=settings.fsm_state_ttl_seconds,
             data_ttl=settings.fsm_data_ttl_seconds,
         )
@@ -307,7 +312,11 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         log.info("event=bot_runtime stage=ready outcome=success")
 
         runtime_stage = "poll"
-        await dp.start_polling(bot, close_bot_session=False)
+        await dp.start_polling(
+            bot,
+            close_bot_session=False,
+            tasks_concurrency_limit=64,
+        )
     except Exception as error:
         error_type, location = error_fields(error)
         log.error(
@@ -385,6 +394,7 @@ async def main() -> None:
             server_settings={
                 "application_name": "itam-bot",
                 "lock_timeout": "5000",
+                "statement_timeout": "30000",
                 "idle_in_transaction_session_timeout": "15000",
                 "jit": "off",
             },

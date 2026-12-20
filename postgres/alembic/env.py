@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -10,7 +11,12 @@ from sqlalchemy import create_engine, pool, text
 from sqlalchemy.engine import Connection, URL
 
 
+log = logging.getLogger(__name__)
 ADVISORY_LOCK_ID = 48_544_260
+ENGINE_CONNECT_ARGS = {
+    "connect_timeout": 10,
+    "options": "-c lock_timeout=5000 -c statement_timeout=300000",
+}
 
 config = context.config
 
@@ -72,11 +78,18 @@ def _run_with_connection(connection: Connection, *, acquire_lock: bool) -> None:
                 connection.rollback()
             except Exception:
                 pass
-            connection.execute(
-                text("SELECT pg_advisory_unlock(:lock_id)"),
-                {"lock_id": ADVISORY_LOCK_ID},
-            )
-            connection.commit()
+            try:
+                connection.execute(
+                    text("SELECT pg_advisory_unlock(:lock_id)"),
+                    {"lock_id": ADVISORY_LOCK_ID},
+                )
+                connection.commit()
+            except Exception as unlock_error:
+                log.warning(
+                    "Failed to release migration advisory lock %s: %s",
+                    ADVISORY_LOCK_ID,
+                    unlock_error,
+                )
 
 
 def run_migrations_online() -> None:
@@ -88,6 +101,7 @@ def run_migrations_online() -> None:
     connectable = create_engine(
         build_database_url(),
         poolclass=pool.NullPool,
+        connect_args=ENGINE_CONNECT_ARGS,
     )
     try:
         with connectable.connect() as connection:

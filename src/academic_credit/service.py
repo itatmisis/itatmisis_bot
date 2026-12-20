@@ -587,11 +587,13 @@ class CreditService:
         for raw in rows:
             record = rowdict(raw)
             if staff and (
-                record["status"] == "draft" or not self.in_scope(access, record)
+                record["status"] == "draft"
+                or access is None
+                or not self.in_scope(access, record)
             ):
                 continue
             if (
-                access
+                access is not None
                 and access["role"] == "reader"
                 and not access.get("all_submissions", False)
                 and record["status"] not in ("approved", "finalized")

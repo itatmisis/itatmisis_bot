@@ -164,9 +164,11 @@ async def test_h04_consent_revoke_updates_revoked_at_and_returns_unaccepted() ->
     repo = PostgresPersonalDataConsentRepository(_FakePool(conn))
     status = await repo.revoke(user_id=9001)
     assert status.accepted is False
-    assert conn.execute.await_count == 1
-    sql = conn.execute.await_args.args[0]
-    assert "SET revoked_at = CURRENT_TIMESTAMP" in sql
+    assert conn.execute.await_count == 3
+    executed_sql = [call.args[0] for call in conn.execute.await_args_list]
+    assert any("SET revoked_at = CURRENT_TIMESTAMP" in sql for sql in executed_sql)
+    assert any("UPDATE profiles" in sql and "public_profile = FALSE" in sql for sql in executed_sql)
+    assert any("INSERT INTO admin_audit_log" in sql for sql in executed_sql)
 
 
 # --- H-07: Broadcast worker gather resilience & 300s stale lease ---

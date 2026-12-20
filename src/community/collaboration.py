@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from utils.profanity import validate_clean_text
+
 
 LOOKING_FOR_OPTIONS: dict[str, str] = {
     "designer": "Дизайнера",
@@ -67,6 +69,7 @@ def normalize_selection(
                 or not label.isprintable()
             ):
                 raise ValueError("invalid custom collaboration tag")
+            validate_clean_text(label, field_label="Тег")
             result = f"{CUSTOM_TAG_PREFIX}{label}"
             identity = f"{CUSTOM_TAG_PREFIX}{label.casefold()}"
         else:

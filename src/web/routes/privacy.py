@@ -12,7 +12,12 @@ from community.privacy import (
 )
 from repositories.community.privacy import PostgresPrivacyRepository
 from services.audit import AdminAuditService
-from web.dependencies import CurrentUser, get_audit_service, get_privacy_repository
+from web.dependencies import (
+    CurrentUser,
+    SessionUser,
+    get_audit_service,
+    get_privacy_repository,
+)
 
 
 router = APIRouter(prefix="/api/v1", tags=["privacy"])
@@ -20,7 +25,7 @@ router = APIRouter(prefix="/api/v1", tags=["privacy"])
 
 @router.get("/me/privacy-requests", response_model=list[PrivacyRequestView])
 async def my_requests(
-    user: CurrentUser,
+    user: SessionUser,
     repository: Annotated[PostgresPrivacyRepository, Depends(get_privacy_repository)],
 ) -> list[PrivacyRequestView]:
     return await repository.list_user(user_id=user.id)
@@ -33,9 +38,17 @@ async def my_requests(
 )
 async def create_request(
     payload: PrivacyRequestCreate,
-    user: CurrentUser,
+    user: SessionUser,
     repository: Annotated[PostgresPrivacyRepository, Depends(get_privacy_repository)],
 ) -> PrivacyRequestView:
+    if (
+        payload.request_type == "attendance_appeal"
+        and not user.personal_data_consent.accepted
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Personal data consent required",
+        )
     try:
         return await repository.create(
             user_id=user.id,

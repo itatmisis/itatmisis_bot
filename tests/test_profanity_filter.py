@@ -4,6 +4,7 @@ import unittest
 
 from pydantic import ValidationError
 
+from community.collaboration import normalize_selection
 from community.profiles import ProfileUpdate
 from utils.profanity import contains_profanity, validate_clean_text
 
@@ -305,6 +306,35 @@ class ProfanityFilterTests(unittest.TestCase):
             with self.subTest(field=field):
                 with self.assertRaises(ValidationError):
                     ProfileUpdate(**{field: bad_val})
+
+    def test_pr4_safe_city_ebook_and_asian_surnames_in_fio(self) -> None:
+        for safe_text in ("Ебург", "ебуржский", "ebook", "Ebook reader"):
+            with self.subTest(safe_text=safe_text):
+                self.assertFalse(contains_profanity(safe_text))
+
+        # Non-strict mode in FIO allows legitimate Asian surnames while keeping bio strict.
+        clean_fio = ProfileUpdate(fio="Хуй Ли")
+        self.assertEqual(clean_fio.fio, "Хуй Ли")
+        clean_fio2 = ProfileUpdate(fio="Хуей Чжан")
+        self.assertEqual(clean_fio2.fio, "Хуей Чжан")
+        with self.assertRaises(ValidationError):
+            ProfileUpdate(bio="Хуй Ли")
+
+    def test_pr4_spaced_runs_prefixed_masks_and_custom_tags(self) -> None:
+        for bad_text in ("х у й", "б л я д ь", "f u c k", "на*уй", "п**дец", "б**дь"):
+            with self.subTest(bad_text=bad_text):
+                self.assertTrue(contains_profanity(bad_text))
+
+        clean_tags = normalize_selection(
+            ["custom:Веб-дизайн", "custom:Ебург"],
+            options={"designer": "Дизайнера"},
+        )
+        self.assertEqual(clean_tags, ["custom:Веб-дизайн", "custom:Ебург"])
+        with self.assertRaises(ValueError):
+            normalize_selection(
+                ["custom:блядь"],
+                options={"designer": "Дизайнера"},
+            )
 
 
 if __name__ == "__main__":
