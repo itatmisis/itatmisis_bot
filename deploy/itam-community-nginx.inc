@@ -178,11 +178,6 @@ location ^~ /community/app/assets/ {
     add_header X-Content-Type-Options nosniff always;
 }
 
-location ^~ /community/api/v1/cms/ {
-    error_log /dev/null crit;
-    return 403;
-}
-
 location ^~ /community/ {
     error_log /dev/null crit;
     client_max_body_size 21m;
@@ -195,9 +190,6 @@ location ^~ /community/ {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Request-ID $request_id;
-    proxy_set_header X-ITAM-CMS-Token "";
-    proxy_set_header X-ITAM-CMS-Actor-Id "";
-    proxy_set_header X-ITAM-CMS-User-Id "";
     proxy_connect_timeout 1s;
     proxy_read_timeout 11s;
     proxy_next_upstream error timeout http_502;
