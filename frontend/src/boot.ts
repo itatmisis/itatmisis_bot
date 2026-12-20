@@ -48,7 +48,14 @@ export function setBootVersion(version: string): void {
   window.__ITAM_BOOT__?.setVersion(version);
 }
 
+let bootCompleted = false;
+
+export function isBootCompleted(): boolean {
+  return bootCompleted;
+}
+
 export function completeBoot(succeeded = false): void {
+  bootCompleted = true;
   window.__ITAM_BOOT__?.complete(succeeded);
 }
 

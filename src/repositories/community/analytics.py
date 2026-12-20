@@ -473,67 +473,126 @@ class PostgresAnalyticsRepository:
         )
         event_rows = await self.pool.fetch(
             """
-            SELECT event.id AS event_id, event.title,
+            WITH selected_events AS (
+                SELECT id, title, activity_origin, activity_type_id,
+                       participation_policy
+                FROM events
+                WHERE community_id = $1
+                  AND ($2::bigint IS NULL OR campaign_id = $2)
+            ), selected_occurrences AS (
+                SELECT occurrence.id, occurrence.event_id
+                FROM event_occurrences AS occurrence
+                JOIN selected_events AS event ON event.id = occurrence.event_id
+            ), view_stats AS (
+                SELECT event.id AS event_id,
+                       count(DISTINCT analytics.user_id)::integer AS views
+                FROM selected_events AS event
+                JOIN analytics_events AS analytics
+                  ON analytics.entity_type = 'event'
+                 AND analytics.entity_id = event.id::text
+                WHERE analytics.event_name = 'event_opened'
+                GROUP BY event.id
+            ), plan_stats AS (
+                SELECT occurrence.event_id,
+                       count(DISTINCT plan.user_id)::integer AS planned
+                FROM event_plans AS plan
+                JOIN selected_occurrences AS occurrence
+                  ON occurrence.id = plan.occurrence_id
+                GROUP BY occurrence.event_id
+            ), application_stats AS (
+                SELECT application.event_id,
+                       count(DISTINCT application.user_id) FILTER (
+                           WHERE application.status <> 'withdrawn'
+                       )::integer AS applications,
+                       count(DISTINCT application.user_id) FILTER (
+                           WHERE application.status = 'approved'
+                       )::integer AS approved
+                FROM event_applications AS application
+                JOIN selected_events AS event
+                  ON event.id = application.event_id
+                GROUP BY application.event_id
+            ), attendance_stats AS (
+                SELECT occurrence.event_id,
+                       count(DISTINCT attendance.user_id)::integer AS attended
+                FROM attendance_records AS attendance
+                JOIN selected_occurrences AS occurrence
+                  ON occurrence.id = attendance.occurrence_id
+                WHERE attendance.status = 'confirmed'
+                GROUP BY occurrence.event_id
+            ), lead_clubs AS (
+                SELECT DISTINCT ON (link.entity_id)
+                       link.entity_id AS event_id,
+                       club.id AS lead_club_id,
+                       club.title AS lead_club
+                FROM activity_clubs AS link
+                JOIN selected_events AS event ON event.id = link.entity_id
+                JOIN clubs AS club ON club.id = link.club_id
+                WHERE link.entity_type = 'event'
+                  AND link.relationship = 'lead'
+                ORDER BY link.entity_id, club.id
+            ), participating_clubs AS (
+                SELECT link.entity_id AS event_id,
+                       array_agg(link.club_id ORDER BY link.club_id)
+                           AS participating_club_ids
+                FROM activity_clubs AS link
+                JOIN selected_events AS event ON event.id = link.entity_id
+                WHERE link.entity_type = 'event'
+                  AND link.relationship = 'participant'
+                GROUP BY link.entity_id
+            ), event_partners AS (
+                SELECT link.entity_id AS event_id,
+                       array_agg(link.partner_id ORDER BY link.partner_id)
+                           AS partner_ids
+                FROM activity_partners AS link
+                JOIN selected_events AS event ON event.id = link.entity_id
+                WHERE link.entity_type = 'event'
+                GROUP BY link.entity_id
+            )
+            SELECT event.id AS event_id,
+                   event.title,
                    event.activity_origin,
                    event.activity_type_id,
                    activity_type.title AS activity_type,
-                   lead_club.id AS lead_club_id,
-                   lead_club.title AS lead_club,
-                   COALESCE((
-                       SELECT array_agg(link.club_id ORDER BY link.club_id)
-                       FROM activity_clubs AS link
-                       WHERE link.entity_type = 'event' AND link.entity_id = event.id
-                         AND link.relationship = 'participant'
-                   ), ARRAY[]::bigint[]) AS participating_club_ids,
-                   COALESCE((
-                       SELECT array_agg(link.partner_id ORDER BY link.partner_id)
-                       FROM activity_partners AS link
-                       WHERE link.entity_type = 'event' AND link.entity_id = event.id
-                   ), ARRAY[]::bigint[]) AS partner_ids,
-                   (SELECT count(DISTINCT analytics.user_id)
-                    FROM analytics_events AS analytics
-                    WHERE analytics.event_name = 'event_opened'
-                      AND analytics.entity_type = 'event'
-                      AND analytics.entity_id = event.id::text)::integer AS views,
-                   count(DISTINCT plan.user_id)::integer AS planned,
-                   count(DISTINCT application.user_id) FILTER (
-                       WHERE application.status <> 'withdrawn'
-                   )::integer AS applications,
-                   count(DISTINCT application.user_id) FILTER (
-                       WHERE application.status = 'approved'
-                   )::integer AS approved,
-                   count(DISTINCT attendance.user_id) FILTER (
-                       WHERE attendance.status = 'confirmed'
-                   )::integer AS attended,
+                   lead_club.lead_club_id,
+                   lead_club.lead_club,
+                   COALESCE(
+                       participating.participating_club_ids,
+                       ARRAY[]::bigint[]
+                   ) AS participating_club_ids,
+                   COALESCE(
+                       partners.partner_ids,
+                       ARRAY[]::bigint[]
+                   ) AS partner_ids,
+                   COALESCE(views.views, 0)::integer AS views,
+                   COALESCE(plans.planned, 0)::integer AS planned,
+                   COALESCE(applications.applications, 0)::integer AS applications,
+                   COALESCE(applications.approved, 0)::integer AS approved,
+                   COALESCE(attendance.attended, 0)::integer AS attended,
                    GREATEST(
-                       count(DISTINCT CASE
-                           WHEN event.participation_policy = 'open' THEN plan.user_id
-                           WHEN application.status = 'approved' THEN application.user_id
-                       END)
-                       - count(DISTINCT attendance.user_id) FILTER (
-                           WHERE attendance.status = 'confirmed'
-                       ), 0
+                       CASE
+                           WHEN event.participation_policy = 'open'
+                               THEN COALESCE(plans.planned, 0)
+                           ELSE COALESCE(applications.approved, 0)
+                       END - COALESCE(attendance.attended, 0),
+                       0
                    )::integer AS no_show
-            FROM events AS event
-            LEFT JOIN event_occurrences AS occurrence ON occurrence.event_id = event.id
-            LEFT JOIN event_plans AS plan ON plan.occurrence_id = occurrence.id
-            LEFT JOIN event_applications AS application ON application.event_id = event.id
-            LEFT JOIN attendance_records AS attendance
-              ON attendance.occurrence_id = occurrence.id
-            LEFT JOIN activity_types AS activity_type ON activity_type.id = event.activity_type_id
-            LEFT JOIN LATERAL (
-                SELECT club.id, club.title
-                FROM activity_clubs AS link
-                JOIN clubs AS club ON club.id = link.club_id
-                WHERE link.entity_type = 'event' AND link.entity_id = event.id
-                  AND link.relationship = 'lead'
-                LIMIT 1
-            ) AS lead_club ON TRUE
-            WHERE event.community_id = $1
-              AND ($2::bigint IS NULL OR event.campaign_id = $2)
-            GROUP BY event.id, event.title, event.activity_origin,
-                     event.activity_type_id, activity_type.title,
-                     lead_club.id, lead_club.title
+            FROM selected_events AS event
+            LEFT JOIN activity_types AS activity_type
+              ON activity_type.id = event.activity_type_id
+            LEFT JOIN lead_clubs AS lead_club
+              ON lead_club.event_id = event.id
+            LEFT JOIN participating_clubs AS participating
+              ON participating.event_id = event.id
+            LEFT JOIN event_partners AS partners
+              ON partners.event_id = event.id
+            LEFT JOIN view_stats AS views
+              ON views.event_id = event.id
+            LEFT JOIN plan_stats AS plans
+              ON plans.event_id = event.id
+            LEFT JOIN application_stats AS applications
+              ON applications.event_id = event.id
+            LEFT JOIN attendance_stats AS attendance
+              ON attendance.event_id = event.id
             ORDER BY event.id DESC
             """,
             community_id,
@@ -728,6 +787,7 @@ class PostgresAnalyticsRepository:
             community_id,
             campaign_id,
         )
+        assert totals is not None
         values = dict(totals)
         meaningful = values.pop("meaningful_next_steps")
         planned = values["planned"]

@@ -29,13 +29,29 @@ from .profile_views import has_profile_admin_right
 router: tp.Final[Router] = Router(name="profile-admin")
 
 
+def _cancel_admin_input_keyboard() -> types.InlineKeyboardMarkup:
+    return types.InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                types.InlineKeyboardButton(
+                    text=_("❌ Отмена"),
+                    callback_data=ProfileMenuCallback(action="admin_menu").pack(),
+                )
+            ]
+        ]
+    )
+
+
 @router.callback_query(
     ProfileMenuCallback.filter(F.action == "admin_menu"),
     AdminRightFilter("profiles"),
 )
 async def profile_admin_menu(
-    callback: types.CallbackQuery, tg_user: TelegramUser
+    callback: types.CallbackQuery,
+    tg_user: TelegramUser,
+    state: FSMContext,
 ) -> None:
+    await state.clear()
     message = _("Меню администратора")
     if not isinstance(callback.message, types.Message):
         await callback.answer(message, show_alert=True)
@@ -62,7 +78,9 @@ async def profile_export_start(
     if not isinstance(callback.message, types.Message):
         await callback.answer(message, show_alert=True)
         return
-    await callback.message.edit_text(message)
+    await callback.message.edit_text(
+        message, reply_markup=_cancel_admin_input_keyboard()
+    )
     await callback.answer()
 
 
@@ -95,7 +113,10 @@ async def profile_export(
     try:
         timestamp = dt.datetime.strptime(message.text or "", "%Y-%m-%d %H:%M:%S")
     except ValueError:
-        await message.answer(_("Неверный формат даты"))
+        await message.answer(
+            _("Неверный формат даты"),
+            reply_markup=_cancel_admin_input_keyboard(),
+        )
         return
     await state.clear()
     await message.answer(_("Пожалуйста подождите..."))

@@ -60,9 +60,24 @@ class CreditService:
         )
 
     async def access(self, user, db=None) -> dict | None:
+        conn = db or self.pool
         if any(role.role == "external_consultant" for role in user.roles):
             return None
-        if self.owner(user):
+        is_owner = self.owner(user)
+        if not user.roles:
+            db_roles = await conn.fetch(
+                """
+                SELECT role, scope_type
+                FROM community_role_assignments
+                WHERE user_id = $1 AND role IN ('external_consultant', 'owner')
+                """,
+                user.id,
+            )
+            if any(row["role"] == "external_consultant" for row in db_roles):
+                return None
+            if any(row["role"] == "owner" and row["scope_type"] == "platform" for row in db_roles):
+                is_owner = True
+        if is_owner:
             return {
                 "user_id": user.id,
                 "role": "administrator",
@@ -73,7 +88,7 @@ class CreditService:
                 "can_download": True,
                 "owner": True,
             }
-        value = await (db or self.pool).fetchrow(
+        value = await conn.fetchrow(
             "SELECT * FROM ac_access WHERE user_id=$1", user.id
         )
         return dict(value) if value else None
@@ -140,11 +155,30 @@ class CreditService:
             target,
         )
 
-    async def campaign(self, campaign_id: int, db=None, lock=False):
+    async def campaign(
+        self,
+        campaign_id: int,
+        db=None,
+        lock: bool = False,
+        *,
+        lock_mode: str | None = None,
+    ):
+        mode = (
+            lock_mode.upper()
+            if lock_mode is not None
+            else ("UPDATE" if lock else None)
+        )
+        if mode is None:
+            clause = ""
+        elif mode == "SHARE":
+            clause = " FOR SHARE"
+        elif mode == "UPDATE":
+            clause = " FOR UPDATE"
+        else:
+            raise ValueError(f"Unsupported lock_mode: {lock_mode!r}")
         return rowdict(
             await (db or self.pool).fetchrow(
-                "SELECT * FROM ac_campaigns WHERE id=$1"
-                + (" FOR UPDATE" if lock else ""),
+                "SELECT * FROM ac_campaigns WHERE id=$1" + clause,
                 campaign_id,
             )
         )
@@ -160,17 +194,18 @@ class CreditService:
             )
         )
 
-    async def bootstrap(self, user):
+    async def bootstrap(self, user, db=None):
         from academic_credit.selection import selection_instructions
+        conn = db or self.pool
         campaigns = [
             rowdict(r)
-            for r in await self.pool.fetch(
+            for r in await conn.fetch(
                 "SELECT * FROM ac_campaigns ORDER BY id DESC"
             )
         ]
         for c in campaigns:
             c["selection_rules"] = selection_instructions(c)
-        access = await self.access(user)
+        access = await self.access(user, conn)
         if not access:
             for c in campaigns:
                 c["config"].pop("members", None)
@@ -282,7 +317,7 @@ class CreditService:
                         "Сначала предоставьте членам комиссии доступ в разделе «Сотрудники»"
                     )
             if campaign_id:
-                current = await self.campaign(campaign_id, db, True)
+                current = await self.campaign(campaign_id, db, lock_mode="UPDATE")
                 for flag, default in [('selection_before_review', False), ('selection_notify_on_open', True)]:
                     if flag not in payload.campaign.model_fields_set:
                         data[flag] = current['config'].get(flag, default)
@@ -369,7 +404,7 @@ class CreditService:
     async def gate(self, user, campaign_id, payload: Gate):
         async with self.pool.acquire() as db, db.transaction():
             await self.require_staff(user, db, admin=True)
-            current = await self.campaign(campaign_id, db, True)
+            current = await self.campaign(campaign_id, db, lock_mode="UPDATE")
             if current["version"] != payload.version:
                 raise CreditError("Настройки изменились. Обновите страницу")
             if payload.action != "close" and not any(
@@ -438,9 +473,18 @@ class CreditService:
         )
         data = payload.model_dump(mode="json")
         async with self.pool.acquire() as db, db.transaction():
-            await self.campaign(campaign_id, db, True)
+            await self.campaign(campaign_id, db, lock_mode="SHARE")
             if catalog_id or verified:
                 await self.require_staff(user, db, admin=True)
+            else:
+                access_info = await self.access(user, db)
+                role_name = (
+                    access_info.get("role")
+                    if isinstance(access_info, dict)
+                    else getattr(access_info, "role", access_info)
+                )
+                if role_name not in ("administrator", "reviewer"):
+                    data["website"] = ""
             if catalog_id:
                 old = rowdict(
                     await db.fetchrow(
@@ -543,6 +587,45 @@ class CreditService:
             }
         return record
 
+    async def published_many(self, records: list[dict], db=None) -> list[dict]:
+        """Batch-load latest submitted versions for staff views."""
+        if not records:
+            return []
+        unique_pairs: dict[Any, str] = {}
+        for record in records:
+            unique_pairs[record["id"]] = record.get("source", "student")
+        rows = await (db or self.pool).fetch(
+            """SELECT DISTINCT ON (v.record_id) v.record_id, v.version, v.data
+            FROM ac_versions v
+            JOIN unnest($1::uuid[], $2::text[]) AS req(id, source)
+              ON req.id = v.record_id
+            WHERE EXISTS(
+                SELECT 1 FROM ac_reviews r
+                WHERE r.record_id = v.record_id AND r.version = v.version
+            ) OR req.source <> 'student'
+            ORDER BY v.record_id, v.version DESC""",
+            list(unique_pairs.keys()),
+            list(unique_pairs.values()),
+        )
+        by_record: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            parsed = rowdict(row)
+            by_record[str(parsed["record_id"])] = parsed
+        resolved = []
+        for record in records:
+            version = by_record.get(str(record["id"]))
+            if version is not None:
+                resolved.append(
+                    {
+                        **record,
+                        "version": version["version"],
+                        "data": version["data"],
+                    }
+                )
+            else:
+                resolved.append(record)
+        return resolved
+
     async def list_records(
         self, user, *, staff=False, campaign_id=None, student_id=None, kind=None
     ):
@@ -563,20 +646,21 @@ class CreditService:
         for raw in rows:
             record = rowdict(raw)
             if staff and (
-                record["status"] == "draft" or not self.in_scope(access, record)
+                record["status"] == "draft"
+                or access is None
+                or not self.in_scope(access, record)
             ):
                 continue
             if (
-                access
+                access is not None
                 and access["role"] == "reader"
                 and not access.get("all_submissions", False)
                 and record["status"] not in ("approved", "finalized")
             ):
                 continue
-            if staff:
-                record = await self.published(record)
             result.append(record)
         if staff:
+            result = await self.published_many(result)
             await self.attach_ai_recommendations(result)
         return result
 
@@ -706,7 +790,7 @@ class CreditService:
         data = payload.data.model_dump(mode="json")
         data["telegram_username"] = user.username or ""
         async with self.pool.acquire() as db, db.transaction():
-            campaign = await self.campaign(payload.campaign_id, db, True)
+            campaign = await self.campaign(payload.campaign_id, db, lock_mode="SHARE")
             existing = await db.fetchrow(
                 "SELECT id FROM ac_records WHERE id=$1", payload.id
             )
@@ -911,7 +995,7 @@ class CreditService:
     async def save_subject(self, user, payload: SubjectSave, *, imported=False):
         initial = await self.record(payload.parent_id)
         async with self.pool.acquire() as db, db.transaction():
-            campaign = await self.campaign(initial["campaign_id"], db, True)
+            campaign = await self.campaign(initial["campaign_id"], db, lock_mode="SHARE")
             parent = await self.record(payload.parent_id, db, True)
             if imported:
                 await self.require_staff(user, db, admin=True)
@@ -1089,7 +1173,7 @@ class CreditService:
     async def review(self, user, record_id, payload: Review):
         initial = await self.record(record_id)
         async with self.pool.acquire() as db, db.transaction():
-            campaign = await self.campaign(initial["campaign_id"], db, True)
+            campaign = await self.campaign(initial["campaign_id"], db, lock_mode="SHARE")
             record = await self.record(record_id, db, True)
             previous = await db.fetchrow(
                 "SELECT decision,reason,changes FROM ac_reviews WHERE record_id=$1 AND version=$2 AND reviewer_id=$3",
@@ -1158,7 +1242,7 @@ class CreditService:
     async def check(self, user, record_id, payload: ConditionCheck):
         initial = await self.record(record_id)
         async with self.pool.acquire() as db, db.transaction():
-            campaign = await self.campaign(initial["campaign_id"], db, True)
+            campaign = await self.campaign(initial["campaign_id"], db, lock_mode="SHARE")
             record = await self.record(record_id, db, True)
             await self.reviewer(db, user, record, payload.version)
             if (
@@ -1183,7 +1267,7 @@ class CreditService:
     async def preliminary(self, user, record_id, version):
         initial = await self.record(record_id)
         async with self.pool.acquire() as db, db.transaction():
-            await self.campaign(initial["campaign_id"], db, True)
+            await self.campaign(initial["campaign_id"], db, lock_mode="SHARE")
             record = await self.record(record_id, db, True)
             await self.reviewer(db, user, record, version)
             decisions = [
@@ -1212,7 +1296,7 @@ class CreditService:
         initial = await self.record(record_id)
         async with self.pool.acquire() as db, db.transaction():
             await self.require_staff(user, db, admin=True)
-            await self.campaign(initial["campaign_id"], db, True)
+            await self.campaign(initial["campaign_id"], db, lock_mode="SHARE")
             record = await self.record(record_id, db, True)
             if record["version"] != version or record["status"] == "finalized":
                 raise CreditError("Версия изменилась или включена в распоряжение")
@@ -1275,7 +1359,7 @@ class CreditService:
                 [source_id, target_id],
             )
             for campaign in campaigns:
-                await self.campaign(campaign["campaign_id"], db, True)
+                await self.campaign(campaign["campaign_id"], db, lock_mode="SHARE")
             for identifier in sorted([source_id, target_id], key=str):
                 await db.fetchrow(
                     "SELECT id FROM ac_students WHERE id=$1 FOR UPDATE", identifier

@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     scheduler_poll_interval: float = Field(default=1.0, gt=0)
     scheduler_max_attempts: int = Field(default=5, ge=1)
     scheduler_concurrency: int = Field(default=4, ge=1, le=32)
-    scheduler_stale_after_seconds: float = Field(default=3600.0, ge=60)
+    scheduler_stale_after_seconds: float = Field(default=300.0, ge=60)
     broadcast_concurrency: int = Field(default=10, ge=1, le=30)
     broadcast_rate_limit: float = Field(default=20.0, gt=0, le=30)
     broadcast_delivery_max_attempts: int = Field(default=3, ge=1, le=10)

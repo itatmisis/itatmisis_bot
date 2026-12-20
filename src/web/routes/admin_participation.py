@@ -123,7 +123,7 @@ async def require_event_permission(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
         )
-    community_id, campaign_id, series_id = values
+    community_id, campaign_id, series_id, lead_club_id = values
     if not has_permission(
         user,
         "applications.manage",
@@ -132,6 +132,7 @@ async def require_event_permission(
             campaign_id=campaign_id,
             series_id=series_id,
             event_id=event_id,
+            club_id=lead_club_id,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")

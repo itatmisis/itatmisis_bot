@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { ApplicationFormField } from "./types";
 import { Icon } from "./ui";
 
@@ -58,6 +59,54 @@ function newProfileField(
     placeholder: template.placeholder,
     prefill
   };
+}
+
+function SelectOptionsTextarea({
+  options,
+  onChange,
+}: {
+  options: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [draft, setDraft] = useState(() => options.join("\n"));
+  const serialized = options.join("\n");
+
+  useEffect(() => {
+    const normalizedDraft = draft
+      .split("\n")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .join("\n");
+    if (normalizedDraft !== serialized) {
+      setDraft(serialized);
+    }
+  }, [serialized]);
+
+  return (
+    <textarea
+      required
+      value={draft}
+      onChange={(event) => {
+        const raw = event.target.value;
+        setDraft(raw);
+        onChange(
+          raw
+            .split("\n")
+            .map((item) => item.trim())
+            .filter(Boolean),
+        );
+      }}
+      onBlur={() => {
+        const cleaned = draft
+          .split("\n")
+          .map((item) => item.trim())
+          .filter(Boolean);
+        setDraft(cleaned.join("\n"));
+        onChange(cleaned);
+      }}
+      placeholder={'По одному варианту на строку\nFrontend\nBackend\nДизайн'}
+    />
+  );
 }
 
 export function ApplicationFormBuilder({
@@ -135,7 +184,7 @@ export function ApplicationFormBuilder({
             <label>Данные из профиля<select value={field.prefill} onChange={(event) => update(index, { prefill: event.target.value as ApplicationFormField["prefill"] })}>{Object.entries(prefillLabels).map(([prefill, label]) => <option disabled={prefill !== "none" && value.some((item, current) => current !== index && item.prefill === prefill)} key={prefill} value={prefill}>{label}</option>)}</select>{field.prefill !== "none" && <small>Значение подставится автоматически. Участник сможет его изменить</small>}</label>
           </div>
           <label>Пояснение, если нужно<input maxLength={500} value={field.help_text} onChange={(event) => update(index, { help_text: event.target.value })} placeholder="Зачем нужен ответ или как его заполнить" /></label>
-          {field.type === "select" && <label>Варианты ответа<textarea required value={field.options.join("\n")} onChange={(event) => update(index, { options: event.target.value.split("\n").map((item) => item.trim()).filter(Boolean) })} placeholder={'По одному варианту на строку\nFrontend\nBackend\nДизайн'} /><small>Не больше 50 вариантов</small></label>}
+          {field.type === "select" && <label>Варианты ответа<SelectOptionsTextarea options={field.options} onChange={(options) => update(index, { options })} /><small>Не больше 50 вариантов</small></label>}
           {field.type === "email" && <label>Разрешённый домен, если нужен<input value={field.email_domain || ""} onChange={(event) => update(index, { email_domain: event.target.value.trim().replace(/^@/, "") || null })} placeholder="edu.misis.ru" /><small>Оставьте пустым, чтобы принимать любую электронную почту</small></label>}
           {field.type === "team_select" && <div className="inline-hint">Участник сможет выбрать уже зарегистрированную команду, ввести название своей или указать, что команды пока нет</div>}
           <label className="checkbox-label"><input type="checkbox" checked={field.required} onChange={(event) => update(index, { required: event.target.checked })} />Обязательное поле</label>

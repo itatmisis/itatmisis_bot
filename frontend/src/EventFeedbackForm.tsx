@@ -15,7 +15,7 @@ export function EventFeedbackForm({ event }: { event: EventDetails }) {
   const [ratings, setRatings] = useState<EventFeedbackRatings>({
     overall_rating: 0, organization_rating: 0, usefulness_rating: 0, recommendation_rating: 0,
   });
-  const ready = Object.values(ratings).every((rating) => rating > 0)
+  const ready = Object.values(ratings).every((rating) => typeof rating === "number" && rating > 0)
     && (message.trim().length === 0 || message.trim().length >= 3);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);

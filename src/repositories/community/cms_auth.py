@@ -49,7 +49,7 @@ class PostgresCmsAuthRepository:
 
     @staticmethod
     async def _actor(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         user_id: int,
     ) -> CmsActor | None:
         user = await connection.fetchrow(

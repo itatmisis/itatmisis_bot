@@ -278,7 +278,7 @@ class AttendanceRepository(Protocol):
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         ...
 
     async def self_check_in(

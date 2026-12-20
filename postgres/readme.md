@@ -97,22 +97,34 @@
 psql -h localhost -U your_user -d your_db_name
 ```
 
-## Миграции
+## Миграции (Alembic)
 
-Миграции находятся в `postgres/migrations` и выполняются по имени файла. Runner
-создаёт таблицу `schema_migrations`, берёт PostgreSQL advisory lock и применяет
-каждую версию один раз в транзакции.
+Управление схемой БД ведётся через **Alembic** (`alembic.ini`, `postgres/alembic/`).
 
-При изменении схемы добавьте новый файл с уникальным номером, например
-`0003_add_event_table.sql`. Уже применённые файлы не редактируются.
+- Исторические SQL-миграции `0001`–`0064` в `postgres/migrations/` заморожены как
+  единая базовая ревизия `0064_baseline` (`postgres/alembic/versions/0064_baseline_schema.py`).
+  Добавлять новые `.sql`-файлы с номером `> 0064` в `postgres/migrations/` запрещено —
+  `scripts/migrate.py` завершится с ошибкой.
+- Все новые изменения схемы добавляются ревизиями Alembic в `postgres/alembic/versions/`
+  (например, `0065_session_analytics_indexes.py`). Уже применённые ревизии не редактируются.
+- Для индексов на рабочих таблицах используйте `CREATE INDEX CONCURRENTLY IF NOT EXISTS`
+  внутри `with op.get_context().autocommit_block():`. Runner выставляет
+  `lock_timeout=5000` (5 с) и `statement_timeout=300000` (5 мин) и держит
+  PostgreSQL advisory lock.
+
+Основные команды:
 
 ```bash
-python scripts/migrate.py          # применить ожидающие версии
-python scripts/migrate.py --check  # только показать ожидающие версии
+python scripts/migrate.py                    # применить все ожидающие ревизии (и авто-штамп 0064_baseline для legacy БД)
+python scripts/migrate.py --check            # проверить, есть ли неприменённые ревизии
+python scripts/migrate.py --current          # показать текущую применённую ревизию Alembic
+python scripts/migrate.py --downgrade -1     # откатить на одну ревизию назад
+alembic revision -m "describe_change"        # создать шаблон новой ревизии в postgres/alembic/versions/
+alembic upgrade head --sql                   # вывести SQL-план миграций в offline-режиме
 ```
 
-`create_tables.sql` сохранён как совместимый снимок текущей схемы для старого
-процесса развёртывания. Источником истории изменений являются миграции.
+`create_tables.sql` — устаревший снимок ранней схемы и не используется для
+развёртывания; единственным источником правды является цепочка Alembic (`0064_baseline` + `0065+`).
 
 ## Резервное копирование
 

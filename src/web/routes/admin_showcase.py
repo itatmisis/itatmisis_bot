@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import base64
 import csv
+import logging
 import secrets
 import json
 from datetime import date, datetime
 from io import StringIO
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
+from redis.exceptions import RedisError
 
 from bot.settings import Settings
 from community.access import ResourceScope, has_permission
@@ -35,6 +37,11 @@ from web.mentorship_exports import (
 
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-showcase"])
+log = logging.getLogger("uvicorn.error")
+
+
+def _export_redis(request: Request) -> Any:
+    return getattr(request.app.state, "export_redis", None) or request.app.state.redis
 
 
 def mentorship_csv(rows: list[dict[str, object]], *, columns: list[str], filename: str) -> Response:
@@ -247,11 +254,21 @@ async def prepare_mentorship_export(
     require_export_access(user, payload.kind)
     document = await build_mentorship_export(payload.kind, service.repository)
     token = secrets.token_urlsafe(32)
-    await request.app.state.redis.set(export_key(token), json.dumps({
-        "user_id": user.id, "kind": payload.kind,
-        "content": base64.b64encode(document.body).decode("ascii"),
-        "headers": dict(document.headers),
-    }), ex=EXPORT_TTL_SECONDS)
+    try:
+        await _export_redis(request).set(export_key(token), json.dumps({
+            "user_id": user.id, "kind": payload.kind,
+            "content": base64.b64encode(document.body).decode("ascii"),
+            "headers": dict(document.headers),
+        }), ex=EXPORT_TTL_SECONDS)
+    except (RedisError, TimeoutError) as error:
+        log.warning(
+            "admin_showcase_export_storage outcome=error stage=write error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Временное хранилище выгрузок недоступно. Повторите попытку позже.",
+        ) from error
     # Telegram's native downloader cannot attach the admin's session header.
     public = urlsplit(settings.mini_app_url)
     base_path = public.path.rstrip("/").rsplit("/", 1)[0]

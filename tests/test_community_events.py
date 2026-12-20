@@ -107,8 +107,8 @@ class FakeEventRepository:
             status="scheduled",
         )
 
-    async def get_event_scope(self, event_id: int) -> tuple[int, None, None]:
-        return 1, None, None
+    async def get_event_scope(self, event_id: int) -> tuple[int, None, None, None]:
+        return 1, None, None, None
 
     async def get_approved_places(self, event_id: int) -> int:
         return 0

@@ -840,18 +840,34 @@ class PostgresEventRepository:
     async def get_event_scope(
         self,
         event_id: int,
-    ) -> tuple[int, int | None, int | None] | None:
+    ) -> tuple[int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT community_id, campaign_id, series_id
-            FROM events
-            WHERE id = $1
+            SELECT
+                event.community_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM events AS event
+            WHERE event.id = $1
             """,
             event_id,
         )
         if row is None:
             return None
-        return row["community_id"], row["campaign_id"], row["series_id"]
+        return (
+            row["community_id"],
+            row["campaign_id"],
+            row["series_id"],
+            row["lead_club_id"],
+        )
 
     async def get_approved_places(self, event_id: int) -> int:
         return int(
@@ -965,6 +981,109 @@ class PostgresEventRepository:
             attended=[_summary(row) for row in attended_rows],
         )
 
+    async def list_past_appeal_occurrences(
+        self,
+        *,
+        user_id: int,
+        days: int = 60,
+        limit: int = 100,
+    ) -> list[EventSummary]:
+        safe_days = max(1, min(int(days), 180))
+        safe_limit = max(1, min(int(limit), 200))
+        rows = await self.pool.fetch(
+            self._past_appeal_occurrences_sql(),
+            user_id,
+            safe_days,
+            safe_limit,
+        )
+        return [_summary(row) for row in rows]
+
+    @staticmethod
+    def _past_appeal_occurrences_sql() -> str:
+        return (
+            """
+            SELECT
+                e.id, e.community_id, e.campaign_id, e.series_id, e.slug,
+                attendance_series.series_type, attendance_series.title AS series_title,
+                e.title, e.summary, e.cover_image_url, e.event_type,
+                e.participation_policy,
+                e.capacity, e.approval_required, e.waitlist_enabled,
+                e.registration_open,
+                e.alumni_relevant, e.hidden_from_public, e.status,
+            """
+            + ATTRIBUTION_COLUMNS
+            + """
+                occurrence.id AS occurrence_id,
+                occurrence.starts_at, occurrence.ends_at,
+                occurrence.place_name, occurrence.place_details,
+                occurrence.status AS occurrence_status,
+                occurrence.change_note,
+                EXISTS (
+                    SELECT 1 FROM event_plans plan
+                    WHERE plan.occurrence_id = occurrence.id AND plan.user_id = $1
+                ) AS planned,
+                FALSE AS attended
+            FROM event_occurrences occurrence
+            JOIN events e ON e.id = occurrence.event_id
+            LEFT JOIN event_series attendance_series ON attendance_series.id = e.series_id
+            """
+            + ATTRIBUTION_JOINS
+            + """
+            WHERE occurrence.status <> 'cancelled'
+              AND e.status IN ('published', 'archived')
+              AND occurrence.ends_at < CURRENT_TIMESTAMP
+              AND occurrence.starts_at >= CURRENT_TIMESTAMP - make_interval(days => $2::int)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM attendance_records attendance
+                  WHERE attendance.occurrence_id = occurrence.id
+                    AND attendance.user_id = $1
+                    AND attendance.status = 'confirmed'
+              )
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM event_plans plan
+                      WHERE plan.occurrence_id = occurrence.id
+                        AND plan.user_id = $1
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM event_applications application
+                      WHERE application.event_id = e.id
+                        AND application.user_id = $1
+                        AND application.status IN ('submitted', 'approved', 'waitlisted')
+                  )
+                  OR (
+                      e.series_id IS NOT NULL
+                      AND NOT e.hidden_from_public
+                      AND EXISTS (
+                          SELECT 1
+                          FROM content_subscriptions subscription
+                          WHERE subscription.user_id = $1
+                            AND subscription.target_type = 'series'
+                            AND subscription.target_id = e.series_id
+                      )
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM attendance_records revoked_attendance
+                      WHERE revoked_attendance.occurrence_id = occurrence.id
+                        AND revoked_attendance.user_id = $1
+                        AND revoked_attendance.status = 'revoked'
+                  )
+                  OR (
+                      e.series_id IS NULL
+                      AND e.participation_policy = 'open'
+                      AND NOT e.hidden_from_public
+                      AND e.event_type <> 'club_stand'
+                  )
+              )
+            ORDER BY occurrence.starts_at DESC, occurrence.id DESC
+            LIMIT $3
+            """
+        )
+
     @staticmethod
     def _activity_sql(table: str, activity: str) -> str:
         if (table, activity) not in {
@@ -1072,13 +1191,24 @@ class PostgresEventRepository:
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT event.community_id, event.id AS event_id,
-                   event.campaign_id, event.series_id
-            FROM event_occurrences occurrence
-            JOIN events event ON event.id = occurrence.event_id
+            SELECT
+                event.community_id,
+                event.id AS event_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM event_occurrences AS occurrence
+            JOIN events AS event ON event.id = occurrence.event_id
             WHERE occurrence.id = $1
             """,
             occurrence_id,
@@ -1090,4 +1220,5 @@ class PostgresEventRepository:
             row["event_id"],
             row["campaign_id"],
             row["series_id"],
+            row["lead_club_id"],
         )

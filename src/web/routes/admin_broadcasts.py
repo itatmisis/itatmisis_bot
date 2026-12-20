@@ -94,7 +94,7 @@ async def require_audience_permission(
         if isinstance(event_id, int) and not isinstance(event_id, bool):
             scope = await event_service.repository.get_event_scope(event_id)
             if scope:
-                community_id, campaign_id, scoped_series_id = scope
+                community_id, campaign_id, scoped_series_id, lead_club_id = scope
                 if has_permission(
                     user,
                     "course.communicate",
@@ -103,6 +103,7 @@ async def require_audience_permission(
                         campaign_id=campaign_id,
                         series_id=scoped_series_id,
                         event_id=event_id,
+                        club_id=lead_club_id,
                     ),
                 ):
                     return
@@ -237,7 +238,7 @@ async def list_event_broadcasts(
     scope = await event_service.repository.get_event_scope(event_id)
     if scope is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    community_id, campaign_id, series_id = scope
+    community_id, campaign_id, series_id, lead_club_id = scope
     if not (
         has_permission(user, "broadcasts.manage", ResourceScope(community_id=1))
         or has_permission(
@@ -248,6 +249,7 @@ async def list_event_broadcasts(
                 campaign_id=campaign_id,
                 series_id=series_id,
                 event_id=event_id,
+                club_id=lead_club_id,
             ),
         )
     ):

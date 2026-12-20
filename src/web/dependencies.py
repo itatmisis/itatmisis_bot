@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from time import monotonic
 from typing import Annotated
@@ -51,6 +52,70 @@ from web.observability import current_request_id
 
 bearer_scheme = HTTPBearer(auto_error=False)
 log = logging.getLogger(__name__)
+
+_UUID_SEGMENT = (
+    r"(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|[0-9a-fA-F]{32})"
+)
+_CREDIT_RECORD_PATH_RE = re.compile(rf"^/api/v1/credit/records/{_UUID_SEGMENT}$")
+_CREDIT_RECORD_FILES_PATH_RE = re.compile(
+    rf"^/api/v1/credit/records/{_UUID_SEGMENT}/files$"
+)
+_CREDIT_FILE_PATH_RE = re.compile(rf"^/api/v1/credit/files/{_UUID_SEGMENT}$")
+_CREDIT_CATALOG_PATH_RE = re.compile(r"^/api/v1/credit/catalog/(?:competition|course)$")
+_FALSE_QUERY_VALUES = frozenset({"", "0", "false", "no", "off", "n", "f"})
+_CONSULTANT_STUDENT_CREDIT_EXACT: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/credit/bootstrap"),
+        ("GET", "/api/v1/credit/selection-summary"),
+        ("GET", "/api/v1/credit/selection/trial"),
+        ("POST", "/api/v1/credit/selection/trial/subjects"),
+        ("POST", "/api/v1/credit/achievements"),
+        ("POST", "/api/v1/credit/logout"),
+    }
+)
+
+
+def _query_flag_is_false(request: Request, name: str) -> bool:
+    return all(
+        value.strip().lower() in _FALSE_QUERY_VALUES
+        for value in request.query_params.getlist(name)
+    )
+
+
+def _query_param_absent(request: Request, name: str) -> bool:
+    return all(not value.strip() for value in request.query_params.getlist(name))
+
+
+def _is_external_consultant_allowed_credit_request(
+    request: Request, *, resolution_kind: str
+) -> bool:
+    """Allow student self-service credit flows while failing closed on staff routes."""
+    if resolution_kind != "web_session":
+        return False
+    method = request.method.upper()
+    path = request.url.path
+    if (method, path) in _CONSULTANT_STUDENT_CREDIT_EXACT:
+        return True
+    if method == "GET" and path == "/api/v1/credit/records":
+        return _query_flag_is_false(request, "staff") and _query_param_absent(
+            request, "student_id"
+        )
+    if method == "GET" and _CREDIT_RECORD_PATH_RE.fullmatch(path):
+        return _query_flag_is_false(request, "staff")
+    if method == "POST" and path == "/api/v1/credit/subjects":
+        return _query_flag_is_false(request, "imported")
+    if method == "POST" and _CREDIT_RECORD_FILES_PATH_RE.fullmatch(path):
+        return True
+    if method == "GET" and _CREDIT_FILE_PATH_RE.fullmatch(path):
+        return True
+    if method == "GET" and _CREDIT_CATALOG_PATH_RE.fullmatch(path):
+        return True
+    if method == "POST" and _CREDIT_CATALOG_PATH_RE.fullmatch(path):
+        return _query_flag_is_false(request, "verified") and _query_param_absent(
+            request, "catalog_id"
+        )
+    return False
 
 
 def get_settings(request: Request) -> Settings:
@@ -269,10 +334,22 @@ async def get_session_user(
             resolution_ms,
         )
     path = request.url.path
-    if is_external_consultant(user) and (
-        path == "/api/v1/admin" or path.startswith(("/api/v1/admin/", "/api/v1/credit/"))
-    ) and (request.method, path) != ("GET", "/api/v1/admin/analytics/consultant"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if is_external_consultant(user):
+        is_admin_path = path == "/api/v1/admin" or path.startswith("/api/v1/admin/")
+        is_credit_path = path == "/api/v1/credit" or path.startswith("/api/v1/credit/")
+        if is_admin_path and (request.method, path) != (
+            "GET",
+            "/api/v1/admin/analytics/consultant",
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        if is_credit_path and not _is_external_consultant_allowed_credit_request(
+            request, resolution_kind=resolution_kind
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
     limit = authenticated_limit_for_path(path)
     if limit is not None:
         rate_key = authenticated_rate_key(request.url.path, user.id, limit)

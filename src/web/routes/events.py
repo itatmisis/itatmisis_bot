@@ -5,7 +5,7 @@ import json
 import re
 import secrets
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Protocol, runtime_checkable
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -212,9 +212,35 @@ async def remove_plan(
     await notifications.sync_user_reminders(occurrence_id, user.id)
 
 
+@runtime_checkable
+class _AppealOccurrencesRepository(Protocol):
+    async def list_past_appeal_occurrences(
+        self,
+        *,
+        user_id: int,
+        days: int = 60,
+        limit: int = 100,
+    ) -> list[EventSummary]: ...
+
+
 @router.get("/me/activity", response_model=MyActivity)
 async def my_activity(
     user: CurrentUser,
     event_service: Annotated[EventService, Depends(get_event_service)],
 ) -> MyActivity:
     return await event_service.repository.get_my_activity(user_id=user.id)
+
+
+@router.get("/me/appeal-occurrences", response_model=list[EventSummary])
+async def my_appeal_occurrences(
+    user: CurrentUser,
+    event_service: Annotated[EventService, Depends(get_event_service)],
+    days: int = Query(default=60, ge=1, le=180),
+) -> list[EventSummary]:
+    repository = event_service.repository
+    if not isinstance(repository, _AppealOccurrencesRepository):
+        return []
+    return await repository.list_past_appeal_occurrences(
+        user_id=user.id,
+        days=days,
+    )

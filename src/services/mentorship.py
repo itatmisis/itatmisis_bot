@@ -6,11 +6,12 @@ import logging
 import time
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
 from bot.keyboards.mentorship import mentorship_decision_keyboard
 from community.showcase import MentorshipNotification
 from repositories.community import PostgresShowcaseRepository
+from services.broadcasts import AsyncRateLimiter, delivery_failure
 from utils.worker_heartbeat import WorkerHeartbeat
 from utils.observability import correlation_scope, error_fields, safe_label
 
@@ -134,11 +135,15 @@ class MentorshipNotificationWorker:
         *,
         poll_interval: float = 1.0,
         max_attempts: int = 5,
+        stop_timeout: float = 5.0,
+        rate_limiter: AsyncRateLimiter | None = None,
     ) -> None:
         self.repository = repository
         self.bot = bot
         self.poll_interval = poll_interval
         self.max_attempts = max_attempts
+        self.stop_timeout = stop_timeout
+        self.rate_limiter = rate_limiter or AsyncRateLimiter(20.0)
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._failure_count = 0
@@ -158,16 +163,72 @@ class MentorshipNotificationWorker:
             self.max_attempts,
         )
 
-    async def stop(self) -> None:
+    async def stop(self, *, timeout: float | None = None) -> None:
         started_at = time.monotonic()
+        drain_timeout = self.stop_timeout if timeout is None else timeout
         self._stop_event.set()
+        outcome = "success"
         if self._task is not None:
-            await self._task
+            try:
+                await asyncio.wait_for(self._task, timeout=max(0.0, drain_timeout))
+            except TimeoutError:
+                outcome = "cancelled_after_timeout"
+                log.warning(
+                    "event=mentorship_worker stage=stop outcome=drain_timeout "
+                    "timeout_s=%s",
+                    drain_timeout,
+                )
+                self._task.cancel()
+                try:
+                    await asyncio.wait_for(self._task, timeout=3.0)
+                except (asyncio.CancelledError, TimeoutError):
+                    pass
+                except Exception as error:
+                    outcome = "partial_failure"
+                    error_type, location = error_fields(error)
+                    log.error(
+                        "event=mentorship_worker stage=stop outcome=failure "
+                        "error_type=%s error_location=%s",
+                        error_type,
+                        location,
+                    )
             self._task = None
         log.info(
-            "event=mentorship_worker stage=stop outcome=success duration_ms=%s",
+            "event=mentorship_worker stage=stop outcome=%s duration_ms=%s",
+            outcome,
             max(0, round((time.monotonic() - started_at) * 1000)),
         )
+
+    async def _release_notification(self, notification_id: int) -> None:
+        repo_vars = getattr(self.repository, "__dict__", {})
+        pool = repo_vars.get("pool")
+        if pool is None and isinstance(self.repository, PostgresShowcaseRepository):
+            pool = self.repository.pool
+        if pool is None or not callable(getattr(pool, "execute", None)):
+            return
+        try:
+            await asyncio.wait_for(
+                pool.execute(
+                    """
+                    UPDATE mentorship_notification_outbox
+                    SET status = 'pending',
+                        attempts = GREATEST(attempts - 1, 0),
+                        locked_at = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = $1 AND status = 'processing'
+                    """,
+                    notification_id,
+                ),
+                timeout=3.0,
+            )
+        except Exception as error:
+            error_type, location = error_fields(error)
+            log.warning(
+                "event=mentorship_delivery stage=release outcome=failure "
+                "error_type=%s error_location=%s",
+                error_type,
+                location,
+            )
 
     async def _run(self) -> None:
         while not self._stop_event.is_set():
@@ -193,8 +254,21 @@ class MentorshipNotificationWorker:
                         kind_counts,
                         str(len(items) >= 10).lower(),
                     )
-                for item in items:
-                    await self._deliver(item)
+                for index, item in enumerate(items):
+                    if self._stop_event.is_set():
+                        for remaining_item in items[index:]:
+                            await self._release_notification(
+                                remaining_item.notification_id
+                            )
+                        break
+                    try:
+                        await self._deliver(item)
+                    except asyncio.CancelledError:
+                        for remaining_item in items[index + 1 :]:
+                            await self._release_notification(
+                                remaining_item.notification_id
+                            )
+                        raise
                     self.heartbeat.beat()
                 if self._failure_count:
                     log.info(
@@ -243,8 +317,13 @@ class MentorshipNotificationWorker:
                 recipient_kind,
                 item.attempts,
             )
+            send_started = False
             try:
-                async def send(text: str) -> None:
+                async def send(text: str) -> bool:
+                    nonlocal send_started
+                    if not await self.rate_limiter.wait(stop_event=self._stop_event):
+                        return False
+                    send_started = True
                     await self.bot.send_message(
                         item.recipient_chat_id,
                         text,
@@ -255,9 +334,10 @@ class MentorshipNotificationWorker:
                             else None
                         ),
                     )
+                    return True
 
                 try:
-                    await send(
+                    sent = await send(
                         mentorship_notification_text(
                             item, custom_emoji=self._custom_emoji_enabled
                         )
@@ -266,14 +346,76 @@ class MentorshipNotificationWorker:
                     if not self._custom_emoji_enabled or "emoji" not in str(error).lower():
                         raise
                     self._custom_emoji_enabled = False
+                    send_started = False
                     log.warning(
                         "event=mentorship_delivery stage=emoji_fallback "
                         "recipient_kind=%s",
                         recipient_kind,
                     )
-                    await send(mentorship_notification_text(item, custom_emoji=False))
+                    sent = await send(
+                        mentorship_notification_text(item, custom_emoji=False)
+                    )
+                if not sent:
+                    await self._release_notification(item.notification_id)
+                    log.info(
+                        "event=mentorship_delivery stage=finish outcome=interrupted "
+                        "recipient_kind=%s attempt=%s duration_ms=%s",
+                        recipient_kind,
+                        item.attempts,
+                        max(0, round((time.monotonic() - started_at) * 1000)),
+                    )
+                    return
+            except asyncio.CancelledError:
+                if not send_started:
+                    await self._release_notification(item.notification_id)
+                raise
+            except TelegramRetryAfter as error:
+                retry_after = max(1.0, float(error.retry_after))
+                await self.rate_limiter.pause(retry_after)
+                error_type, location = error_fields(error)
+                log.warning(
+                    "event=mentorship_delivery stage=finish outcome=rate_limited "
+                    "recipient_kind=%s attempt=%s retry_after_s=%s duration_ms=%s "
+                    "error_type=%s error_location=%s",
+                    recipient_kind,
+                    item.attempts,
+                    retry_after,
+                    max(0, round((time.monotonic() - started_at) * 1000)),
+                    error_type,
+                    location,
+                )
+                repo_vars = getattr(self.repository, "__dict__", {})
+                pool = repo_vars.get("pool")
+                if pool is None and isinstance(
+                    self.repository, PostgresShowcaseRepository
+                ):
+                    pool = self.repository.pool
+                if pool is not None and callable(getattr(pool, "execute", None)):
+                    await pool.execute(
+                        """
+                        UPDATE mentorship_notification_outbox
+                        SET status = 'pending',
+                            attempts = GREATEST(attempts - 1, 0),
+                            available_at = CURRENT_TIMESTAMP
+                                + ($3 * INTERVAL '1 second'),
+                            locked_at = NULL,
+                            last_error = $2,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = $1 AND status = 'processing'
+                        """,
+                        item.notification_id,
+                        error_type[:1000],
+                        retry_after,
+                    )
+                else:
+                    await self.repository.mark_notification_failed(
+                        item.notification_id,
+                        error_type,
+                        max_attempts=max(self.max_attempts, item.attempts + 1),
+                    )
             except Exception as error:
-                terminal = item.attempts >= self.max_attempts
+                category, terminal_error = delivery_failure(error)
+                terminal = terminal_error or item.attempts >= self.max_attempts
                 error_type, location = error_fields(error)
                 log.error(
                     "event=mentorship_delivery stage=finish outcome=%s "
@@ -289,8 +431,12 @@ class MentorshipNotificationWorker:
                 )
                 await self.repository.mark_notification_failed(
                     item.notification_id,
-                    error_type,
-                    max_attempts=self.max_attempts,
+                    category if terminal_error else error_type,
+                    max_attempts=(
+                        min(1, item.attempts)
+                        if terminal_error
+                        else self.max_attempts
+                    ),
                 )
             else:
                 await self.repository.mark_notification_sent(item.notification_id)

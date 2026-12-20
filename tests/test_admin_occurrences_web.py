@@ -22,7 +22,7 @@ class AdminOccurrenceRouteTests(unittest.IsolatedAsyncioTestCase):
             change_note="Мероприятие перенесено организатором",
         )
         self.repository = SimpleNamespace(
-            get_occurrence_scope=AsyncMock(return_value=(1, 7, None, None))
+            get_occurrence_scope=AsyncMock(return_value=(1, 7, None, None, None))
         )
         self.service = SimpleNamespace(
             repository=self.repository,

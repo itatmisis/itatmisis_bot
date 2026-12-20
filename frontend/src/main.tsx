@@ -2,7 +2,8 @@ import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App";
-import { completeBoot, markBoot, recoverBoot, retryBoot, setBootVersion, stageBoot } from "./boot";
+import { completeBoot, isBootCompleted, markBoot, recoverBoot, retryBoot, setBootVersion, stageBoot } from "./boot";
+import "./tokens.css";
 import "./styles.css";
 import "./deslop.css";
 import "./safe-area.css";
@@ -58,14 +59,18 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
 }
 
 window.addEventListener("vite:preloadError", (event) => {
-  event.preventDefault();
-  recoverBoot("module", "error");
+  if (!isBootCompleted()) {
+    event.preventDefault();
+    recoverBoot("module", "error");
+  }
 });
 
 function renderApp(): void {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <RootErrorBoundary><App /></RootErrorBoundary>
+      <RootErrorBoundary>
+        <App />
+      </RootErrorBoundary>
     </StrictMode>
   );
 }

@@ -93,6 +93,7 @@ class PostgresFeedbackRepository:
             ratings.usefulness_rating if ratings else None,
             ratings.recommendation_rating if ratings else None,
         )
+        assert row is not None
         return FeedbackView(**dict(row))
 
     async def list_admin(

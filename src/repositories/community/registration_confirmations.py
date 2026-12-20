@@ -104,7 +104,10 @@ class PostgresRegistrationConfirmations:
 
     @staticmethod
     async def _destination(
-        connection: asyncpg.Connection, event_id: int, *, lock: bool = False
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        event_id: int,
+        *,
+        lock: bool = False,
     ) -> asyncpg.Record | None:
         return await connection.fetchrow(
             """
@@ -118,7 +121,10 @@ class PostgresRegistrationConfirmations:
         )
 
     @staticmethod
-    async def _recipients(connection: asyncpg.Connection, event_id: int) -> list[asyncpg.Record]:
+    async def _recipients(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        event_id: int,
+    ) -> list[asyncpg.Record]:
         return await connection.fetch(
             """
             WITH people AS (
@@ -146,7 +152,10 @@ class PostgresRegistrationConfirmations:
         )
 
     @staticmethod
-    async def _latest(connection: asyncpg.Connection, event_id: int) -> ConfirmationBatch | None:
+    async def _latest(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        event_id: int,
+    ) -> ConfirmationBatch | None:
         row = await connection.fetchrow(
             """
             SELECT broadcast.scheduled_at, broadcast.status, broadcast.recipient_count,

@@ -46,6 +46,7 @@ x-api-service: &api-service
       soft: 16384
       hard: 16384
   read_only: true
+  stop_grace_period: 20s
   tmpfs:
     - /tmp:size=64m,mode=1777
   cap_drop:
@@ -66,7 +67,7 @@ services:
   redis:
     image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     user: "999:1000"
-    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
+    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 144mb --maxmemory-policy allkeys-lru --requirepass \"$${REDIS_PASSWORD}\""]
     env_file:
       - ${ITAM_REDIS_ENV_FILE:-../.env.redis}
     restart: unless-stopped
@@ -101,9 +102,10 @@ services:
       - -c
       - pg_stat_statements.track=all
     restart: unless-stopped
+    stop_grace_period: 60s
     environment:
-      TZ: GMT+3
-      PGTZ: GMT+3
+      TZ: Europe/Moscow
+      PGTZ: Europe/Moscow
     env_file:
       - ${ITAM_POSTGRES_ENV_FILE:-../.env.postgres}
     volumes:
@@ -154,6 +156,7 @@ services:
   bot:
     <<: *bot-build
     restart: unless-stopped
+    stop_grace_period: 30s
     env_file:
       - ${ITAM_RUNTIME_ENV_FILE:-../.env.runtime}
     environment:
@@ -204,6 +207,7 @@ services:
       MEDIA_UPLOAD_DIR: /data/uploads
       ACADEMIC_CREDIT_DIR: /data/academic-credit
       MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://itatmisis.ru/community/uploads}
+      TRUSTED_PROXY_NETWORKS: ${TRUSTED_PROXY_NETWORKS:-127.0.0.0/8,::1/128,172.16.0.0/12}
       TZ: Europe/Moscow
     ports:
       - "127.0.0.1:8008:8008"
@@ -227,6 +231,7 @@ services:
       MEDIA_UPLOAD_DIR: /data/uploads
       ACADEMIC_CREDIT_DIR: /data/academic-credit
       MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://itatmisis.ru/community/uploads}
+      TRUSTED_PROXY_NETWORKS: ${TRUSTED_PROXY_NETWORKS:-127.0.0.0/8,::1/128,172.16.0.0/12}
       TZ: Europe/Moscow
     ports:
       - "127.0.0.1:8009:8009"

@@ -181,12 +181,13 @@ async def require_occurrence_permission(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Occurrence not found"
         )
-    community_id, event_id, campaign_id, series_id = values
+    community_id, event_id, campaign_id, series_id, lead_club_id = values
     scope = ResourceScope(
         community_id=community_id,
         event_id=event_id,
         campaign_id=campaign_id,
         series_id=series_id,
+        club_id=lead_club_id,
     )
     if not has_permission(user, "attendance.manage", scope):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
@@ -380,12 +381,16 @@ async def search_users(
     user: CurrentUser,
     service: Annotated[AttendanceService, Depends(get_attendance_service)],
     query: str = "",
-    limit: int = 20,
+    limit: int = 15,
 ) -> list[UserLookup]:
     await require_occurrence_permission(occurrence_id, user, service)
+    trimmed = query[:100]
+    normalized = trimmed.strip().lstrip("@")
+    if not normalized or (not normalized.isdigit() and len(normalized) < 3):
+        return []
     return await service.repository.search_users(
-        query=query[:100],
-        limit=max(1, min(limit, 50)),
+        query=trimmed,
+        limit=max(1, min(limit, 15)),
     )
 
 

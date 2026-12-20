@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 import re
 from typing import Annotated
@@ -10,7 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from community.access import ResourceScope, has_permission, has_permission_in_any_scope
-from community.media import store_image
+from community.media import store_image_async
 from services.audit import AdminAuditService
 from web.dependencies import CmsMentorActorId, CurrentUser, get_audit_service
 
@@ -71,8 +70,7 @@ async def save_uploaded_image(
     settings = request.app.state.settings
     data = await read_image_body(request, settings.media_max_image_bytes)
     try:
-        filename, image_format = await asyncio.to_thread(
-            store_image,
+        filename, image_format = await store_image_async(
             data,
             Path(settings.media_upload_dir),
         )

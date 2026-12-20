@@ -11,8 +11,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from aiogram import types, Router, F
 
-from aiogram.filters import CommandStart, Command, or_f
+from aiogram.filters import CommandStart, Command, StateFilter, or_f
 from aiogram.filters.command import CommandObject
+from aiogram.fsm.context import FSMContext
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.utils.markdown import hbold
 from aiogram.utils.i18n import gettext as _
@@ -42,6 +43,7 @@ from repositories.community import (
     PostgresProfileRepository,
     PostgresOnboardingRepository,
 )
+from repositories.community.cms_auth import TOKEN as CMS_LOGIN_TOKEN
 
 
 router: tp.Final[Router] = Router(name="common")
@@ -81,6 +83,38 @@ def _start_target_from_payload(payload: str) -> StartTarget:
     return StartTarget()
 
 
+async def _cms_login_prompt(message: types.Message, token: str) -> None:
+    callback_data = f"cmslogin:{token}"
+    if (
+        not CMS_LOGIN_TOKEN.fullmatch(token)
+        or len(callback_data.encode("utf-8")) > 64
+    ):
+        await message.answer(
+            _("Ссылка для входа недействительна. Начните вход заново.")
+        )
+        return
+    await message.answer(
+        _(
+            "Подтвердите вход в CMS ITAM в браузере. "
+            "Нажимайте «Подтвердить вход», только если вы сами начали этот вход."
+        ),
+        reply_markup=types.InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    types.InlineKeyboardButton(
+                        text=_("Подтвердить вход"),
+                        callback_data=callback_data,
+                    ),
+                    types.InlineKeyboardButton(
+                        text=_("Отменить"),
+                        callback_data="cmslogin:cancel",
+                    ),
+                ]
+            ]
+        ),
+    )
+
+
 async def _apply_start_payload(
     message: types.Message,
     *,
@@ -89,26 +123,14 @@ async def _apply_start_payload(
     profile_service: ProfileService,
     cms_login_repository: PostgresCmsAuthRepository,
 ) -> StartTarget:
+    del cms_login_repository
     if payload.startswith('credit_'):
         from academic_credit.bot import login_prompt
         await login_prompt(message, payload[7:])
         return StartTarget(handled=True)
     if payload.startswith("cms_"):
         token = payload.removeprefix("cms_")
-        try:
-            approved = await cms_login_repository.approve_challenge(
-                token=token,
-                user_id=tg_user.tg_id,
-            )
-        except ValueError:
-            approved = False
-        await message.answer(
-            _(
-                "Вход подтверждён. Вернитесь в браузер — CMS откроется автоматически."
-                if approved
-                else "Ссылка для входа устарела или у вас нет доступа к CMS."
-            )
-        )
+        await _cms_login_prompt(message, token)
         return StartTarget(handled=True)
     target = _start_target_from_payload(payload)
     if not target.event_id and payload and payload != "broadcast":
@@ -353,10 +375,77 @@ def mini_app_deep_link(
     )
 
 
-@router.message(CommandStart())
+@router.message(StateFilter("*"), Command("cancel"))
+async def global_cancel_handler(
+    message: types.Message,
+    state: FSMContext,
+    settings: Settings | None = None,
+) -> None:
+    current_state = await state.get_state()
+    await state.clear()
+    if current_state is None:
+        await message.answer(
+            _("Нет активного действия для отмены."),
+            reply_markup=base_menu_reply_key(),
+        )
+        return
+    await message.answer(
+        _("Действие отменено."),
+        reply_markup=base_menu_reply_key(),
+    )
+    await message.answer(
+        _(
+            "Выбери нужный раздел. Афиша и возможности открываются в ITAM Community."
+        ),
+        reply_markup=menu_keyboard(
+            settings.mini_app_url
+            if settings is not None and settings.mini_app_enabled
+            else None
+        ),
+    )
+
+
+@router.callback_query(F.data == "cmslogin:cancel")
+async def cms_login_cancel_callback(callback: types.CallbackQuery) -> None:
+    await callback.answer(_("Вход в CMS отменён."))
+    if isinstance(callback.message, types.Message):
+        await callback.message.edit_text(_("Вход в CMS отменён."))
+
+
+@router.callback_query(F.data.startswith("cmslogin:"))
+async def cms_login_confirm_callback(
+    callback: types.CallbackQuery,
+    tg_user: TelegramUser,
+    cms_login_repository: PostgresCmsAuthRepository,
+) -> None:
+    if callback.data is None:
+        await callback.answer(
+            _("Ссылка для входа недействительна."), show_alert=True
+        )
+        return
+    token = callback.data.removeprefix("cmslogin:")
+    try:
+        approved = await cms_login_repository.approve_challenge(
+            token=token,
+            user_id=tg_user.tg_id,
+        )
+    except ValueError:
+        approved = False
+    text = _(
+        "Вход подтверждён. Вернитесь в браузер — CMS откроется автоматически."
+        if approved
+        else "Ссылка для входа устарела или у вас нет доступа к CMS."
+    )
+    await callback.answer(text, show_alert=True)
+    if isinstance(callback.message, types.Message):
+        await callback.message.edit_text(text)
+
+
+@router.message(StateFilter("*"), CommandStart())
 async def command_start_handler(
     message: types.Message,
     command: CommandObject,
+    state: FSMContext,
     tg_user: TelegramUser,
     settings: Settings,
     profile_service: ProfileService,
@@ -365,6 +454,7 @@ async def command_start_handler(
     cms_login_repository: PostgresCmsAuthRepository,
     onboarding_repository: PostgresOnboardingRepository,
 ) -> None:
+    await state.clear()
     target = await _apply_start_payload(
         message,
         payload=command.args or "",
@@ -513,14 +603,16 @@ async def profile_visibility_callback(
 
 
 # handle menu via replyKeyboard
-@router.message(F.text == "🏠 Главное меню")
+@router.message(StateFilter("*"), F.text == "🏠 Главное меню")
 async def menu_handler(
     message: types.Message,
+    state: FSMContext,
     settings: Settings,
     tg_user: TelegramUser,
     community_profile_repository: PostgresProfileRepository,
     onboarding_repository: PostgresOnboardingRepository,
 ) -> None:
+    await state.clear()
     if not await community_profile_repository.visibility_decided(tg_user.tg_id):
         await _ask_profile_visibility(message)
         return
@@ -550,14 +642,19 @@ async def menu_handler(
     )
 
 
-@router.callback_query(MainMenuCallback.filter(F.next_menu_prefix == "menu"))
+@router.callback_query(
+    StateFilter("*"),
+    MainMenuCallback.filter(F.next_menu_prefix == "menu"),
+)
 async def menu_callbacks(
     callback: types.CallbackQuery,
+    state: FSMContext,
     settings: Settings,
     tg_user: TelegramUser,
     community_profile_repository: PostgresProfileRepository,
     onboarding_repository: PostgresOnboardingRepository,
 ) -> None:
+    await state.clear()
     if not await community_profile_repository.visibility_decided(tg_user.tg_id):
         if isinstance(callback.message, types.Message):
             await _ask_profile_visibility(callback.message)

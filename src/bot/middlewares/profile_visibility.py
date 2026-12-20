@@ -37,7 +37,9 @@ class ProfileVisibilityGateMiddleware(BaseMiddleware):
         callback_data = update.callback_query.data if update.callback_query else None
         return bool(
             callback_data
-            and callback_data.startswith(("profile_visibility:", "pd:"))
+            and callback_data.startswith(
+                ("profile_visibility:", "pd:", "cmslogin:", "aclogin:")
+            )
         )
 
     async def __call__(

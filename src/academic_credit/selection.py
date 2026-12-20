@@ -151,7 +151,7 @@ class SelectionService:
                 course = {'id': payload.course_id, 'version': 1, 'data': proposed.model_dump(mode='json'), 'verified': False}
             else:
                 course = rowdict(await db.fetchrow("SELECT * FROM ac_catalog WHERE id=$1 AND campaign_id=$2 AND kind='course'", payload.course_id, campaign['id']))
-            boot = await self.service.bootstrap(user)
+            boot = await self.service.bootstrap(user, db)
             validate_course_choice(campaign, course, payload, boot['educational_group'])
             choices = json.loads(trial['choices']) if isinstance(trial['choices'], str) else trial['choices']
             existing = next((r for r in choices if r['parent_id'] == str(payload.parent_id)), None)

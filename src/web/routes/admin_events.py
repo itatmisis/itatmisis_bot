@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from community.access import (
     ResourceScope,
@@ -158,6 +159,24 @@ async def create_event(
     )
     if not has_permission(user, "events.write", scope):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if payload.series_id is not None and not has_permission(
+        user,
+        "events.write",
+        ResourceScope(
+            community_id=payload.community_id,
+            series_id=payload.series_id,
+        ),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if payload.campaign_id is not None and not has_permission(
+        user,
+        "events.write",
+        ResourceScope(
+            community_id=payload.community_id,
+            campaign_id=payload.campaign_id,
+        ),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     club_attribution_allowed = can_use_club_attribution(
         user,
         "events.write",
@@ -231,12 +250,31 @@ async def list_event_feedback(
         PostgresFeedbackRepository, Depends(get_feedback_repository)
     ],
 ) -> list[FeedbackView]:
-    await load_admin_event(
-        event_id,
-        user,
-        event_service,
-        permission="events.read",
+    event = await event_service.repository.get_event(
+        event_id=event_id,
+        user_id=user.id,
+        include_unpublished=True,
     )
+    if event is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
+        )
+    scope = ResourceScope(
+        community_id=event.community_id,
+        campaign_id=event.campaign_id,
+        series_id=event.series_id,
+        event_id=event.id,
+        club_id=event.attribution.lead_club_id,
+    )
+    if not any(
+        has_permission(user, permission, scope)
+        for permission in (
+            "applications.manage",
+            "attendance.manage",
+            "privacy.manage",
+        )
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     return await feedback_repository.list_event(event_id=event_id)
 
 
@@ -277,7 +315,14 @@ async def event_plans_csv(
     query: Annotated[str | None, Query(max_length=200)] = None,
 ) -> Response:
     event, plans = await load_event_plans(event_id, user, event_service)
-    return event_plans_export(event, plans, file_format="csv", occurrence_id=occurrence_id, query=query)
+    return await run_in_threadpool(
+        event_plans_export,
+        event,
+        plans,
+        file_format="csv",
+        occurrence_id=occurrence_id,
+        query=query,
+    )
 
 
 @router.get("/{event_id}/plans.xlsx", response_class=Response)
@@ -289,7 +334,14 @@ async def event_plans_xlsx(
     query: Annotated[str | None, Query(max_length=200)] = None,
 ) -> Response:
     event, plans = await load_event_plans(event_id, user, event_service)
-    return event_plans_export(event, plans, file_format="xlsx", occurrence_id=occurrence_id, query=query)
+    return await run_in_threadpool(
+        event_plans_export,
+        event,
+        plans,
+        file_format="xlsx",
+        occurrence_id=occurrence_id,
+        query=query,
+    )
 
 
 @router.get("/{event_id}/report.xlsx", response_class=Response)
@@ -330,7 +382,8 @@ async def event_report_xlsx(
         feedback_task,
         attendance_service.repository.list_attendance_for_export(scope="event", resource_id=event_id),
     )
-    return event_report_export(
+    return await run_in_threadpool(
+        event_report_export,
         event,
         applications,
         teams,
@@ -390,7 +443,7 @@ async def update_event(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
         )
-    community_id, campaign_id, series_id = scope_values
+    community_id, campaign_id, series_id, lead_club_id = scope_values
     current = await event_service.repository.get_event(
         event_id=event_id,
         user_id=user.id,
@@ -400,10 +453,15 @@ async def update_event(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
         )
+    current_lead = (
+        current.attribution.lead_club_id
+        if current.attribution.lead_club_id is not None
+        else lead_club_id
+    )
     resulting_lead = (
         payload.lead_club_id
         if "lead_club_id" in payload.model_fields_set
-        else current.attribution.lead_club_id
+        else current_lead
     )
     resulting_participants = (
         payload.participating_club_ids
@@ -428,7 +486,7 @@ async def update_event(
             campaign_id=campaign_id,
             series_id=series_id,
             event_id=event_id,
-            club_id=current.attribution.lead_club_id,
+            club_id=current_lead,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
@@ -444,6 +502,52 @@ async def update_event(
         ),
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if resulting_series_id != current.series_id:
+        if resulting_series_id is not None and not has_permission(
+            user,
+            "events.write",
+            ResourceScope(
+                community_id=community_id,
+                series_id=resulting_series_id,
+            ),
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        if current.series_id is not None and not has_permission(
+            user,
+            "events.write",
+            ResourceScope(
+                community_id=community_id,
+                series_id=current.series_id,
+            ),
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+    if resulting_campaign_id != current.campaign_id:
+        if resulting_campaign_id is not None and not has_permission(
+            user,
+            "events.write",
+            ResourceScope(
+                community_id=community_id,
+                campaign_id=resulting_campaign_id,
+            ),
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        if current.campaign_id is not None and not has_permission(
+            user,
+            "events.write",
+            ResourceScope(
+                community_id=community_id,
+                campaign_id=current.campaign_id,
+            ),
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
     attribution_fields = {
         "lead_club_id",
         "participating_club_ids",

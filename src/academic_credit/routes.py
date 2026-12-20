@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -13,6 +14,7 @@ from pydantic import Field
 
 from academic_credit.exports import ExportRequest, request_export
 from academic_credit.files import MAX_FILE_BYTES, file_path, upload
+from web.rate_limit import increment, request_identity
 from academic_credit.imports import (
     ImportCommit,
     commit as commit_import,
@@ -60,6 +62,7 @@ class CreditRoute(APIRoute):
 router = APIRouter(
     prefix="/api/v1/credit", tags=["academic-credit"], route_class=CreditRoute
 )
+log = logging.getLogger("uvicorn.error")
 
 
 def svc(request):
@@ -83,14 +86,37 @@ async def limited_body(request, limit):
 @router.post("/login")
 async def login(request: Request):
     # No authentication is possible yet; bound challenge creation per address.
-    address = request.client.host if request.client else "unknown"
-    count = await request.app.state.local_rate_limiter.increment(
-        "credit-login:" + address, 300
+    settings = request.app.state.settings
+    trusted_proxies_fn = getattr(settings, "trusted_proxies", None)
+    address = (
+        request_identity(request, trusted_proxies_fn())
+        if callable(trusted_proxies_fn)
+        else (request.client.host if request.client else "unknown")
     )
-    if count > 20:
+    rate_key = "credit-login:" + address
+    window_seconds = 300
+    effective_limit = 20
+    try:
+        count = await increment(
+            request.app.state.redis,
+            rate_key,
+            window_seconds,
+        )
+    except Exception as error:
+        log.warning(
+            "credit_login_rate_limit_unavailable error_type=%s",
+            type(error).__name__,
+        )
+        workers = max(1, int(getattr(settings, "api_workers", 1)) * 2)
+        effective_limit = max(1, effective_limit // workers)
+        count = await request.app.state.local_rate_limiter.increment(
+            rate_key,
+            window_seconds,
+        )
+    if count > effective_limit:
         raise CreditError("Слишком много попыток. Попробуйте через пять минут.", 429)
     return await create_login(
-        svc(request), request.app.state.settings.bot_name.lstrip("@")
+        svc(request), settings.bot_name.lstrip("@")
     )
 
 
@@ -417,11 +443,36 @@ async def authorize_export(service, user, export_id):
         raise CreditError("Выгрузка не найдена", 404)
     if job["format"] == "docx" and access["role"] != "administrator":
         raise CreditError("Нет доступа к распоряжению", 403)
-    for frozen in job["snapshot"]["records"]:
-        record = await service.record(UUID(frozen["id"]))
-        await service.authorize(
-            user, record, staff=True, download=job["format"] == "zip"
+    record_ids = list(
+        dict.fromkeys(
+            UUID(str(frozen["id"])) for frozen in job["snapshot"]["records"]
         )
+    )
+    if record_ids:
+        rows = await service.pool.fetch(
+            """SELECT r.id, r.student_id, r.status, s.user_id, s.name,
+                      s.educational_group, s.department
+            FROM ac_records r
+            JOIN ac_students s ON s.id = r.student_id
+            WHERE r.id = ANY($1::uuid[])""",
+            record_ids,
+        )
+        records_by_id = {str(row["id"]): dict(row) for row in rows}
+        download = job["format"] == "zip"
+        for record_id in record_ids:
+            record = records_by_id.get(str(record_id))
+            if record is None:
+                raise CreditError("Запись не найдена", 404)
+            if not service.in_scope(access, record) or record["status"] == "draft":
+                raise CreditError("Запись не найдена", 404)
+            if (
+                access["role"] == "reader"
+                and not access.get("all_submissions", False)
+                and record["status"] not in ("approved", "finalized")
+            ):
+                raise CreditError("Запись не найдена", 404)
+            if download and access["role"] == "reader" and not access["can_download"]:
+                raise CreditError("Нет доступа к материалам", 403)
     return job
 
 

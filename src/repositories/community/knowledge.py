@@ -391,6 +391,8 @@ class PostgresKnowledgeRepository:
                     "SELECT * FROM knowledge_articles WHERE id = $1 FOR UPDATE",
                     article_id,
                 )
+                if current is None:
+                    return False
                 unit_rows = await connection.fetch("SELECT club_id, relationship FROM activity_clubs WHERE entity_type = 'article' AND entity_id = $1", article_id)
                 partner_rows = await connection.fetch("SELECT partner_id FROM activity_partners WHERE entity_type = 'article' AND entity_id = $1", article_id)
                 merged = AttributionFields(
@@ -431,7 +433,7 @@ class PostgresKnowledgeRepository:
 
     async def _replace_links(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         article_id: int,
         links: list[KnowledgeLink],
     ) -> None:
@@ -461,7 +463,7 @@ class PostgresKnowledgeRepository:
 
     async def _write_revision(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         article_id: int,
         actor_id: int,
     ) -> None:
@@ -469,6 +471,7 @@ class PostgresKnowledgeRepository:
             "SELECT * FROM knowledge_articles WHERE id = $1",
             article_id,
         )
+        assert snapshot is not None
         version = await connection.fetchval(
             """
             SELECT COALESCE(MAX(version), 0) + 1

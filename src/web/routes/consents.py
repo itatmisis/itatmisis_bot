@@ -4,12 +4,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
+from community.auth import hash_session_token
 from community.consents import (
     PersonalDataConsentDecision,
     PersonalDataConsentStatus,
 )
 from repositories.community import PostgresPersonalDataConsentRepository
 from web.dependencies import (
+    CurrentToken,
     SessionUser,
     get_personal_data_consent_repository,
 )
@@ -41,4 +43,19 @@ async def accept_consent(
     return await repository.accept(
         user_id=user.id,
         source="mini_app_onboarding",
+    )
+
+
+@router.delete("", response_model=PersonalDataConsentStatus)
+async def revoke_consent(
+    user: SessionUser,
+    token: CurrentToken,
+    repository: Annotated[
+        PostgresPersonalDataConsentRepository,
+        Depends(get_personal_data_consent_repository),
+    ],
+) -> PersonalDataConsentStatus:
+    return await repository.revoke(
+        user_id=user.id,
+        keep_token_hash=hash_session_token(token),
     )

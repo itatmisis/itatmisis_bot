@@ -200,7 +200,7 @@
 .ac-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 330px; padding: 40px 20px; text-align: center; }
 .ac-empty h2 { margin: 0 0 24px; }
 .ac-empty-icon { margin-bottom: 18px; width: 64px; height: 64px; border-radius: 20px; }
-.ac-student { max-width: 1300px; padding: 22px 18px 90px; margin: auto; }
+.ac-student { max-width: 1300px; padding: calc(22px + var(--app-safe-top, 0px)) calc(18px + var(--app-safe-right, 0px)) calc(90px + var(--app-safe-bottom, 0px)) calc(18px + var(--app-safe-left, 0px)); margin: auto; }
 .ac-student .ac-record-card { padding: 18px; }
 .ac-student > .ac-field { max-width: 340px; }
 .ac-member-row { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1px solid var(--ac-line); }
@@ -280,7 +280,7 @@
   .ac-login { padding: 28px 16px; }
   .ac-login .ac-card { padding: 24px; }
   .ac-member-row { gap: 12px; }
-  .ac-student { padding: 20px 14px 80px; }
+  .ac-student { padding: calc(20px + var(--app-safe-top, 0px)) calc(14px + var(--app-safe-right, 0px)) calc(80px + var(--app-safe-bottom, 0px)) calc(14px + var(--app-safe-left, 0px)); }
   .ac-toolbar { font-size: 12px; }
   .ac-toolbar .ac-actions button { font-size: 11px; }
   .ac-notice > button { margin: 12px 0 0; }

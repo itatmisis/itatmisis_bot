@@ -329,7 +329,7 @@ class EventRepository(Protocol):
 
     async def get_event_scope(
         self, event_id: int
-    ) -> tuple[int, int | None, int | None] | None:
+    ) -> tuple[int, int | None, int | None, int | None] | None:
         ...
 
     async def get_approved_places(self, event_id: int) -> int:
@@ -359,7 +359,7 @@ class EventRepository(Protocol):
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         ...
 
 

@@ -20,13 +20,20 @@ nginx_snippet_source="${project_dir}/deploy/itam-community-nginx.inc"
 nginx_upstream_source="${project_dir}/deploy/itam-community-upstream.conf"
 nginx_snippet_target="${ITAM_NGINX_SNIPPET_TARGET:-/etc/nginx/snippets/itam-community.conf}"
 nginx_upstream_target="${ITAM_NGINX_UPSTREAM_TARGET:-/etc/nginx/conf.d/itam-community-upstream.conf}"
+nginx_snippet_backup="${nginx_snippet_target}.before-${timestamp}"
+nginx_upstream_backup="${nginx_upstream_target}.before-${timestamp}"
+nginx_upstream_existed=false
+nginx_changed=false
+green_changed=false
+blue_changed=false
+bot_changed=false
 
 worktree_fingerprint() {
   (
     cd -- "${project_dir}"
     runtime_paths=(
-      src frontend docker deploy requirements scripts
-      postgres/migrations translations
+      src frontend docker deploy requirements scripts alembic.ini
+      postgres/migrations postgres/alembic translations
     )
     {
       git diff --no-ext-diff --binary HEAD -- "${runtime_paths[@]}"
@@ -72,27 +79,37 @@ wait_ready() {
   return 1
 }
 
-install_nginx_runtime() {
-  local snippet_backup="${nginx_snippet_target}.before-${timestamp}"
-  local upstream_backup="${nginx_upstream_target}.before-${timestamp}"
-  local upstream_existed=false
-  cp -a -- "${nginx_snippet_target}" "${snippet_backup}"
-  if [[ -e "${nginx_upstream_target}" ]]; then
-    cp -a -- "${nginx_upstream_target}" "${upstream_backup}"
-    upstream_existed=true
+cleanup_nginx_backups() {
+  rm -f -- "${nginx_snippet_backup}" "${nginx_upstream_backup}"
+}
+
+restore_nginx_runtime() {
+  if [[ -f "${nginx_snippet_backup}" ]]; then
+    cp -a -- "${nginx_snippet_backup}" "${nginx_snippet_target}"
   fi
-  install -m 0644 -- "${nginx_snippet_source}" "${nginx_snippet_target}"
-  install -m 0644 -- "${nginx_upstream_source}" "${nginx_upstream_target}"
-  if nginx -t && systemctl reload nginx; then
-    return 0
-  fi
-  cp -a -- "${snippet_backup}" "${nginx_snippet_target}"
-  if [[ "${upstream_existed}" == true ]]; then
-    cp -a -- "${upstream_backup}" "${nginx_upstream_target}"
+  if [[ "${nginx_upstream_existed}" == true && -f "${nginx_upstream_backup}" ]]; then
+    cp -a -- "${nginx_upstream_backup}" "${nginx_upstream_target}"
   else
     rm -f -- "${nginx_upstream_target}"
   fi
   nginx -t && systemctl reload nginx
+  cleanup_nginx_backups
+}
+
+install_nginx_runtime() {
+  nginx_upstream_existed=false
+  cp -a -- "${nginx_snippet_target}" "${nginx_snippet_backup}"
+  if [[ -e "${nginx_upstream_target}" ]]; then
+    cp -a -- "${nginx_upstream_target}" "${nginx_upstream_backup}"
+    nginx_upstream_existed=true
+  fi
+  install -m 0644 -- "${nginx_snippet_source}" "${nginx_snippet_target}"
+  install -m 0644 -- "${nginx_upstream_source}" "${nginx_upstream_target}"
+  if nginx -t && systemctl reload nginx; then
+    nginx_changed=true
+    return 0
+  fi
+  restore_nginx_runtime
   return 1
 }
 
@@ -137,15 +154,28 @@ done
 rollback() {
   echo "Community readiness failed; restoring previous application images" >&2
   set +e
-  docker image tag "${api_rollback}" itam-prod-bot-api:latest
-  if [[ "${deploy_bot}" == true ]]; then
+  if [[ "${nginx_changed}" == true ]]; then
+    restore_nginx_runtime
+  fi
+  if [[ "${green_changed}" == true || "${blue_changed}" == true ]]; then
+    docker image tag "${api_rollback}" itam-prod-bot-api:latest
+  fi
+  if [[ "${bot_changed}" == true ]]; then
     docker image tag "${bot_rollback}" itam-prod-bot-bot:latest
   fi
-  docker compose -f "${compose_file}" up -d --no-deps --force-recreate api_green
-  wait_ready http://127.0.0.1:8009/health/ready 30
-  docker compose -f "${compose_file}" up -d --no-deps --force-recreate api_blue
-  wait_ready http://127.0.0.1:8008/health/ready 30
-  if [[ "${deploy_bot}" == true ]]; then
+  local green_restored=true
+  if [[ "${green_changed}" == true ]]; then
+    docker compose -f "${compose_file}" up -d --no-deps --force-recreate api_green
+    if ! wait_ready http://127.0.0.1:8009/health/ready 30; then
+      echo "Rollback warning: api_green failed readiness check; skipping api_blue recreate" >&2
+      green_restored=false
+    fi
+  fi
+  if [[ "${blue_changed}" == true && "${green_restored}" == true ]]; then
+    docker compose -f "${compose_file}" up -d --no-deps --force-recreate api_blue
+    wait_ready http://127.0.0.1:8008/health/ready 30
+  fi
+  if [[ "${bot_changed}" == true ]]; then
     docker compose -f "${compose_file}" up -d --no-deps --force-recreate bot
   fi
 }
@@ -163,9 +193,18 @@ if [[ "${deploy_bot}" == true ]]; then
 fi
 docker compose -f "${compose_file}" build "${build_services[@]}" || exit 1
 python3 "${script_dir}/preserve-static-assets.py" community itam-prod-bot-api:latest || exit 1
-docker compose -f "${compose_file}" run --rm --no-deps migrate || fail_and_rollback
-docker compose -f "${compose_file}" run --rm --no-deps migrate \
-  python3 scripts/migrate.py --check || fail_and_rollback
+current_revision="$(docker compose -f "${compose_file}" run --rm --no-deps migrate \
+  python3 scripts/migrate.py --current 2>&1 || true)"
+echo "Database revision before migrate: ${current_revision}"
+if ! docker compose -f "${compose_file}" run --rm --no-deps migrate; then
+  echo "Database migration failed before live containers were changed; aborting without restart" >&2
+  exit 1
+fi
+if ! docker compose -f "${compose_file}" run --rm --no-deps migrate \
+  python3 scripts/migrate.py --check; then
+  echo "Database migration verification failed before live containers were changed; aborting without restart" >&2
+  exit 1
+fi
 
 # Install release-affine shell routing while both replicas still serve the old
 # release. During green replacement, shell requests fall back atomically to
@@ -173,6 +212,7 @@ docker compose -f "${compose_file}" run --rm --no-deps migrate \
 install_nginx_runtime || fail_and_rollback
 
 # Green becomes ready before anything listening on the old blue port changes.
+green_changed=true
 docker compose -f "${compose_file}" up -d --no-deps --force-recreate api_green \
   || fail_and_rollback
 wait_ready http://127.0.0.1:8009/health/ready || fail_and_rollback
@@ -180,6 +220,7 @@ wait_ready http://127.0.0.1:8009/health/ready || fail_and_rollback
 if [[ "${legacy_api}" == true ]]; then
   docker stop --time 20 "${api_container}" || fail_and_rollback
 fi
+blue_changed=true
 docker compose -f "${compose_file}" up -d --no-deps --force-recreate api_blue \
   || fail_and_rollback
 wait_ready http://127.0.0.1:8008/health/ready || fail_and_rollback
@@ -188,9 +229,19 @@ python3 "${script_dir}/verify-community-assets.py" \
   "${ITAM_COMMUNITY_SMOKE_URL:-https://itatmisis.ru/community/app/}" || fail_and_rollback
 
 if [[ "${deploy_bot}" == true ]]; then
+  bot_changed=true
   docker compose -f "${compose_file}" up -d --no-deps --force-recreate bot \
     || fail_and_rollback
-  if ! docker compose -f "${compose_file}" ps --status running bot | grep -q bot; then
+  sleep 5
+  deployed_bot="$(docker compose -f "${compose_file}" ps -q bot)"
+  if [[ -z "${deployed_bot}" ]]; then
+    echo "Bot container missing after deploy" >&2
+    fail_and_rollback
+  fi
+  bot_running="$(docker inspect --format '{{.State.Running}}' "${deployed_bot}" 2>/dev/null || echo false)"
+  bot_restarts="$(docker inspect --format '{{.RestartCount}}' "${deployed_bot}" 2>/dev/null || echo 1)"
+  if [[ "${bot_running}" != "true" || "${bot_restarts}" != "0" ]]; then
+    echo "Bot failed stability check (running=${bot_running}, restarts=${bot_restarts})" >&2
     fail_and_rollback
   fi
 else
@@ -206,6 +257,8 @@ else
     fail_and_rollback
   fi
 fi
+
+cleanup_nginx_backups
 
 echo "Community deploy is healthy on blue and green API replicas"
 echo "Bot deployment: ${deploy_bot}"

@@ -14,3 +14,4 @@ openpyxl==3.1.5
 python-docx==1.2.0
 pypdf==7.4.1
 pyzbar==0.1.9
+alembic==1.20.1

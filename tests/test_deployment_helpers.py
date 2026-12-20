@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -28,7 +29,8 @@ class DeploymentHelperTests(unittest.TestCase):
             self.assertIn("BOT_TOKEN=existing-secret", content)
             self.assertIn("API_PORT=9000", content)
             self.assertEqual(content.count("MINI_APP_ENABLED="), 1)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_nginx_prefix_does_not_claim_existing_api_or_site_root(self) -> None:
         config = (PROJECT_ROOT / "deploy" / "itam-community-nginx.inc").read_text(
@@ -149,6 +151,31 @@ class DeploymentHelperTests(unittest.TestCase):
         self.assertIn(
             'add_header Access-Control-Allow-Origin "*" always;', assets_location
         )
+
+    def test_mutable_asset_aliases_retry_upstream_and_deploy_tracks_phases(self) -> None:
+        nginx = (PROJECT_ROOT / "deploy" / "itam-community-nginx.inc").read_text(
+            encoding="utf-8"
+        )
+        for alias in ("index.js", "index.css", "AdminView.js"):
+            block = nginx.split(f"location = /community/app/assets/{alias} {{", 1)[1].split("\n}", 1)[0]
+            self.assertIn("proxy_next_upstream error timeout http_502 http_503 http_504;", block)
+            self.assertIn("proxy_next_upstream_tries 2;", block)
+
+        deploy_script = (PROJECT_ROOT / "deploy" / "deploy-community-safe.sh").read_text(
+            encoding="utf-8"
+        )
+        for marker in (
+            "alembic.ini",
+            "postgres/alembic",
+            "scripts/migrate.py --current",
+            "nginx_changed=false",
+            "green_changed=false",
+            "blue_changed=false",
+            "bot_changed=false",
+            "restore_nginx_runtime",
+            "cleanup_nginx_backups",
+        ):
+            self.assertIn(marker, deploy_script)
 
 
 if __name__ == "__main__":

@@ -99,7 +99,9 @@ class UserRepositoryPostgres(UserRepositoryBase):
             )
 
     async def _get_user_admin_rights(
-        self, connection: asyncpg.Connection, tg_id: int
+        self,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        tg_id: int,
     ) -> AdminRights:
         rows = await connection.fetch(
             """
@@ -180,6 +182,12 @@ class UserRepositoryPostgres(UserRepositoryBase):
             FROM telegram_users AS tg
             LEFT JOIN profiles AS pr ON tg.id = pr.user_id
             WHERE tg.timestamp > $1
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = tg.id
+                    AND pdc.revoked_at IS NULL
+              )
             ORDER BY tg.timestamp
             """,
             timestamp_bound,
@@ -364,6 +372,24 @@ class UserRepositoryPostgres(UserRepositoryBase):
                     raise ValueError(f"Code already activated by {invite['user_id']}")
                 if invite["expired"]:
                     raise ValueError("Invite code expired")
+
+                await connection.fetchrow(
+                    "SELECT id FROM telegram_users WHERE id = $1 FOR UPDATE",
+                    user_id,
+                )
+                is_external_consultant = await connection.fetchval(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM community_role_assignments
+                        WHERE user_id = $1 AND role = 'external_consultant'
+                    )
+                    """,
+                    user_id,
+                )
+                if is_external_consultant:
+                    raise ValueError(
+                        "Роль внешнего консультанта нельзя совмещать с правами администратора"
+                    )
 
                 await connection.execute(
                     """
