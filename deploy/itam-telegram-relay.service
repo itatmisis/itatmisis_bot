@@ -1,0 +1,22 @@
+[Unit]
+Description=Forward Telegram TLS connections through the host network
+Requires=itam-telegram-relay.socket
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=32 --exit-idle-time=5min api.telegram.org:443
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryMax=64M
+TasksMax=32
+Restart=on-failure
+RestartSec=3

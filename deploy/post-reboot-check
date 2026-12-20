@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -uo pipefail
+failures=0
+for service in docker containerd nginx ssh fail2ban zabbix-agent certbot.timer server-backup.timer itam-yc-db-upload.timer itam-health-collect.timer itam-health-http itam-telegram-relay.socket; do
+    if systemctl is-active --quiet "$service"; then
+        echo "OK $service"
+    else
+        echo "FAIL $service"
+        failures=$((failures + 1))
+    fi
+done
+for item in misis-bot:1003 agaverd:1001; do
+    user="${item%:*}"
+    uid="${item#*:}"
+    if sudo -u "$user" env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user is-active --quiet docker; then
+        echo "OK rootless Docker $user"
+    else
+        echo "FAIL rootless Docker $user"
+        failures=$((failures + 1))
+    fi
+done
+nginx -t || failures=$((failures + 1))
+/usr/local/sbin/itam-server-health --check || failures=$((failures + 1))
+latest_kernel="$(find /lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)"
+if [[ "$(uname -r)" != "$latest_kernel" ]]; then
+    echo "FAIL kernel $(uname -r), installed $latest_kernel"
+    failures=$((failures + 1))
+else
+    echo "OK kernel $(uname -r)"
+fi
+for url in https://itatmisis.ru/community/health/live https://info.itatmisis.ru/ https://teamfinder.tech/ https://dev.teamfinder.tech/; do
+    if curl --fail --silent --show-error --max-time 10 -o /dev/null "$url"; then
+        echo "OK $url"
+    else
+        echo "FAIL $url"
+        failures=$((failures + 1))
+    fi
+done
+echo "Failed checks: $failures"
+[[ "$failures" == 0 ]]

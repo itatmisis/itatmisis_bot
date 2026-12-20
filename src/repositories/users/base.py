@@ -5,7 +5,7 @@ from datetime import datetime
 
 class UserRepositoryBase(ABC):
     @abstractmethod
-    def get_user(
+    async def get_user(
         self, tg_id: int, include_profile: bool = False
     ) -> TelegramUser | None:
         """Получение данных пользователя
@@ -21,7 +21,7 @@ class UserRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_user_admin_rights(self, tg_id: int) -> AdminRights | None:
+    async def get_user_admin_rights(self, tg_id: int) -> AdminRights | None:
         """Получение прав администратора пользователя
 
         Args:
@@ -33,17 +33,19 @@ class UserRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_users(self, limit: int = 10, offset: int = 0) -> list[TelegramUser]:
+    async def get_users(self, limit: int = 10, offset: int = 0) -> list[TelegramUser]:
         """Получения информации пользователей для сбора статистики"""
         raise NotImplementedError
 
     @abstractmethod
-    def get_users_after_timestamp(self, timestamp_bound: datetime) -> list[TelegramUser]:
+    async def get_users_after_timestamp(
+        self, timestamp_bound: datetime
+    ) -> list[TelegramUser]:
         """Получение пользователей, которые были зарегестрированы после опредленной даты/времени"""
         raise NotImplementedError
 
     @abstractmethod
-    def save_user(
+    async def save_user(
         self,
         tg_id: int,
         first_name: str,
@@ -71,12 +73,12 @@ class UserRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def is_admin(self, tg_id: int) -> bool:
+    async def is_admin(self, tg_id: int) -> bool:
         """Получение статуса пользователя"""
         raise NotImplementedError
 
     @abstractmethod
-    def get_admins(self) -> list[int]:
+    async def get_admins(self) -> list[int]:
         """Получение списка администраторов, для уведомлений
 
         Returns:
@@ -85,7 +87,9 @@ class UserRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def create_invite_code(self, code: str, admin_id: int, rights_ids: list) -> None:
+    async def create_invite_code(
+        self, code: str, admin_id: int, rights_ids: list[int]
+    ) -> None:
         """Сохранение кода для активации получения прав администратора
 
         Args:
@@ -96,7 +100,7 @@ class UserRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def use_invite_code(self, code: str, user_id: int) -> None:
+    async def use_invite_code(self, code: str, user_id: int) -> int:
         """Активация пригласительного кода
         гарантирует, что код можно использовать только один раз иначе кидает
 
@@ -112,7 +116,7 @@ class UserRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def save_profile_data(
+    async def save_profile_data(
         self,
         tg_id: int,
         fio: str | None = None,
@@ -124,10 +128,18 @@ class UserRepositoryBase(ABC):
         skills: list[str] | None = None,
         mentor_status: bool = False,
         company: str | None = None,
+        is_alumni: bool = False,
+        public_name: str | None = None,
     ) -> None:
         """Обновления дополнительной ифнормации профиля"""
         raise NotImplementedError
 
-    def get_broadcast_users(self, auditory: str) -> list[int]:
+    async def get_broadcast_users(
+        self, auditory: str, *, include_alumni: bool = False
+    ) -> list[int]:
         """Получение списка подписчиков для рассылки"""
+        raise NotImplementedError
+
+    async def filter_broadcast_users(self, user_ids: list[int]) -> list[int]:
+        """Оставить только пользователей с актуальным согласием."""
         raise NotImplementedError

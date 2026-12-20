@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+ANALYTICS_EVENT_NAMES = frozenset(
+    {
+        "mini_app_opened",
+        "tab_opened",
+        "event_opened",
+        "event_planned",
+        "event_unplanned",
+        "application_submitted",
+        "knowledge_opened",
+        "mentor_opened",
+        "mentorship_section_opened",
+        "mentorship_form_opened",
+        "mentorship_form_interacted",
+        "member_profile_opened",
+        "checkin_attempted",
+        "next_step_shown",
+        "next_step_opened",
+        "club_followed",
+        "course_followed",
+        "mentorship_requested",
+        "feedback_submitted",
+        "team_interest_submitted",
+        "mini_app_performance",
+        "mini_app_web_vital",
+        "bot_started",
+        "bot_command_used",
+        "bot_button_clicked",
+        "bot_message_received",
+    }
+)
+
+ALLOWED_PROPERTIES = frozenset(
+    {
+        "result",
+        "reason_code",
+        "application_status",
+        "target_type",
+        "mentor_slug",
+        "card_position",
+        "matching",
+        "form_element",
+        "visit_id",
+        "attendance_id",
+        "awarded_points",
+        "already_checked_in",
+        "ready_ms",
+        "auth_ms",
+        "content_ms",
+        "content_ready_ms",
+        "fcp_ms",
+        "lcp_ms",
+        "ttfb_ms",
+        "transfer_kb",
+        "connection_type",
+        "platform",
+        "version",
+        "cached",
+        "latency_ms",
+        "content_type",
+        "metric_name",
+        "metric_value",
+        "metric_rating",
+        "navigation_type",
+    }
+)
+SAFE_CODE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+SENSITIVE_KEYS = frozenset(
+    {"init_data", "initdata", "bot_token", "token", "message", "goal", "note"}
+)
+
+
+class UnknownAnalyticsEventError(ValueError):
+    pass
+
+
+class AnalyticsEventCreate(BaseModel):
+    event_name: str = Field(min_length=2, max_length=64)
+    schema_version: int = Field(default=1, ge=1, le=1)
+    community_id: int = Field(default=1, gt=0)
+    surface: Literal["mini_app", "bot"] = "mini_app"
+    action: str | None = Field(default=None, max_length=64)
+    telegram_update_id: int | None = Field(default=None, ge=0)
+    entity_type: str | None = Field(default=None, max_length=64)
+    entity_id: str | None = Field(default=None, max_length=128)
+    campaign_id: int | None = Field(default=None, gt=0)
+    occurrence_id: int | None = Field(default=None, gt=0)
+    series_id: int | None = Field(default=None, gt=0)
+    club_id: int | None = Field(default=None, gt=0)
+    article_id: int | None = Field(default=None, gt=0)
+    source: str | None = Field(default=None, max_length=64)
+    medium: str | None = Field(default=None, max_length=64)
+    attribution_campaign: str | None = Field(default=None, max_length=96)
+    content: str | None = Field(default=None, max_length=96)
+    delivery_id: str | None = Field(default=None, max_length=128)
+    properties: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator(
+        "entity_type",
+        "source",
+        "medium",
+        "attribution_campaign",
+        "content",
+        "delivery_id",
+        "action",
+    )
+    @classmethod
+    def safe_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not SAFE_CODE.fullmatch(normalized):
+            raise ValueError("analytics attribution contains unsafe characters")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_properties(self) -> "AnalyticsEventCreate":
+        if len(self.properties) > 12:
+            raise ValueError("too many analytics properties")
+        unknown = set(self.properties) - ALLOWED_PROPERTIES
+        sensitive = {key.lower() for key in self.properties}.intersection(
+            SENSITIVE_KEYS
+        )
+        if sensitive:
+            raise ValueError("sensitive analytics properties are forbidden")
+        if unknown:
+            raise ValueError(
+                f"unknown analytics properties: {', '.join(sorted(unknown))}"
+            )
+        for key, value in self.properties.items():
+            if value is not None and not isinstance(value, (bool, int, float, str)):
+                raise ValueError(f"analytics property {key} must be scalar")
+            if isinstance(value, str) and not SAFE_CODE.fullmatch(value.lower()):
+                raise ValueError(f"analytics property {key} must be a safe code")
+        return self
+
+    def ensure_known_event(self) -> None:
+        if self.event_name not in ANALYTICS_EVENT_NAMES:
+            raise UnknownAnalyticsEventError("unknown analytics event")

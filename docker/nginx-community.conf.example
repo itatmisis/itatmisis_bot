@@ -1,0 +1,98 @@
+server {
+    listen 443 ssl http2;
+    server_name community.example.org;
+
+    ssl_certificate /etc/letsencrypt/live/community.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/community.example.org/privkey.pem;
+
+    client_max_body_size 2m;
+
+    gzip on;
+    gzip_vary on;
+    gzip_comp_level 6;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_types text/css application/javascript text/javascript image/svg+xml font/woff2;
+
+    location / {
+        proxy_pass http://127.0.0.1:8008;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_read_timeout 30s;
+    }
+
+    location = /app/ {
+        proxy_pass http://127.0.0.1:8008;
+        proxy_set_header Host $host;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location = /app/telegram-bootstrap.js {
+        proxy_pass http://127.0.0.1:8008;
+        proxy_set_header Host $host;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location ~* ^/app/assets/(index\.js|index\.css|AdminView\.js)$ {
+        proxy_pass http://127.0.0.1:8008;
+        proxy_set_header Host $host;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location ^~ /app/assets/ {
+        proxy_pass http://127.0.0.1:8008;
+        proxy_set_header Host $host;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+}
+
+# If a separate DNS name is unavailable, add these locations before the
+# existing `location /` in the itatmisis.ru TLS server. The prefix is stripped
+# before forwarding, so FastAPI can keep its canonical /app and /api routes.
+#
+# location = /community { return 301 /community/app/; }
+# location = /community/ { return 301 /community/app/; }
+#
+# Keep a recovery path outside the historical /community/app/ service-worker
+# scope. Telegram iOS can otherwise keep an obsolete worker attached to the
+# document even after the worker has been retired on the server.
+# location = /community/app-v2 {
+#     add_header Cache-Control "no-store" always;
+#     return 302 /community/app-v2/$is_args$args;
+# }
+# location ^~ /community/app-v2/ {
+#     rewrite ^/community/app-v2(/.*)$ /app$1 break;
+#     proxy_pass http://127.0.0.1:8008;
+#     proxy_http_version 1.1;
+#     proxy_set_header Host $host;
+#     proxy_set_header X-Real-IP $remote_addr;
+#     proxy_set_header X-Forwarded-For $remote_addr;
+#     proxy_set_header X-Forwarded-Proto https;
+#     proxy_set_header X-Request-ID $request_id;
+#     proxy_read_timeout 30s;
+# }
+#
+# location ^~ /community/ {
+#     rewrite ^/community(/.*)$ $1 break;
+#     proxy_pass http://127.0.0.1:8008;
+#     proxy_http_version 1.1;
+#     proxy_set_header Host $host;
+#     proxy_set_header X-Real-IP $remote_addr;
+#     proxy_set_header X-Forwarded-For $remote_addr;
+#     proxy_set_header X-Forwarded-Proto https;
+#     proxy_set_header X-Request-ID $request_id;
+# }
+
+server {
+    listen 80;
+    server_name community.example.org;
+    return 301 https://$host$request_uri;
+}

@@ -5,6 +5,7 @@ from datetime import datetime
 
 
 class UserProfile(BaseModel):
+    public_name: str | None = None
     fio: str | None = None
     email: str | None = None
     educational_group: str | None = None
@@ -14,6 +15,7 @@ class UserProfile(BaseModel):
     external_links: list[str] | None = None
     mentor_status: bool | None = None
     company: str | None = None
+    is_alumni: bool = False
 
 class AdminRights(BaseModel):
     """Права админа

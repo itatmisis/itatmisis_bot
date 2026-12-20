@@ -1,0 +1,513 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import unittest
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
+
+from fastapi.testclient import TestClient
+
+from bot.settings import Settings
+from web.app import create_app
+
+
+BOT_TOKEN = "123456:INTEGRATION_TOKEN"
+
+
+def telegram_init_data(user_id: int) -> str:
+    values = {
+        "auth_date": str(int(datetime.now(UTC).timestamp())),
+        "query_id": "integration",
+        "user": json.dumps(
+            {"id": user_id, "first_name": "Web Test", "username": "web_test"},
+            separators=(",", ":"),
+        ),
+    }
+    check_string = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+    secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+    values["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+    return urlencode(values)
+
+
+@unittest.skipUnless(
+    os.getenv("ITAM_WEB_TEST") == "1",
+    "web integration dependencies are not explicitly enabled",
+)
+class WebApiIntegrationTests(unittest.TestCase):
+    def test_external_consultant_can_only_read_scrubbed_admin_dashboard(self) -> None:
+        owner_id = 1_200_000_000 + secrets.randbelow(100_000_000)
+        consultant_id = owner_id + 1
+        cms_token = "integration-cms-service-token"
+        settings = Settings(
+            _env_file=None,
+            bot_token=BOT_TOKEN,
+            bot_name="itam-test",
+            postgres_host=os.environ["POSTGRES_HOST"],
+            postgres_port=int(os.environ["POSTGRES_PORT"]),
+            postgres_db=os.environ["POSTGRES_DB"],
+            postgres_user=os.environ["POSTGRES_USER"],
+            postgres_password=os.environ["POSTGRES_PASSWORD"],
+            redis_host=os.environ["REDIS_HOST"],
+            redis_port=int(os.environ["REDIS_PORT"]),
+            secret="integration-web-secret-32-bytes-long",
+            community_owner_ids=str(owner_id),
+            cms_service_token=cms_token,
+            mini_app_url="https://community.example/app/",
+        )
+        app = create_app(settings=settings)
+        dashboard_path = "/api/v1/admin/analytics/consultant"
+        with TestClient(app) as client:
+            def login(user_id: int) -> dict[str, str]:
+                response = client.post(
+                    "/api/v1/auth/telegram",
+                    json={"init_data": telegram_init_data(user_id), "personal_data_consent": True},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                return {"Authorization": f"Bearer {response.json()['token']}"}
+
+            owner = login(owner_id)
+            consultant = login(consultant_id)
+            self.assertEqual(client.get(dashboard_path, headers=consultant).status_code, 403)
+            grant = {"user_id": consultant_id, "role": "external_consultant", "scope_type": "community", "scope_id": 1}
+            result = client.post("/api/v1/admin/roles", headers=owner, json=grant)
+            self.assertEqual(result.status_code, 201, result.text)
+            mixed = client.post("/api/v1/admin/roles", headers=owner, json={**grant, "role": "analyst"})
+            self.assertEqual(mixed.status_code, 400, mixed.text)
+
+            async def seed() -> None:
+                await app.state.pool.execute(
+                    """
+                    INSERT INTO telegram_users (id, first_name)
+                    SELECT $1::bigint + i, 'QA' FROM generate_series(10, 19) AS i
+                    """,
+                    owner_id,
+                )
+                for surface, last_user in (("bot", owner_id + 19), ("mini_app", owner_id + 18)):
+                    await app.state.pool.execute(
+                        """
+                        INSERT INTO analytics_events (
+                            event_name, user_id, community_id, entity_id, properties, occurred_at, surface
+                        )
+                        SELECT 'QA', id, 1, 'private-entity', '{"email":"private@example.test"}',
+                               date_trunc('week', now() AT TIME ZONE 'Europe/Moscow')
+                                 AT TIME ZONE 'Europe/Moscow' - interval '5 days', $3
+                        FROM telegram_users WHERE id BETWEEN $1 AND $2
+                        """,
+                        owner_id + 10,
+                        last_user,
+                        surface,
+                    )
+                await app.state.pool.execute(
+                    """
+                    INSERT INTO broadcasts (id, audience, message, scheduled_at, status, updated_at)
+                    SELECT $1 || ':' || i, 'all', 'private notification', now(), 'failed',
+                           date_trunc('week', now() AT TIME ZONE 'Europe/Moscow')
+                             AT TIME ZONE 'Europe/Moscow' - interval '5 days'
+                    FROM generate_series(1, 5) AS i
+                    """,
+                    str(owner_id),
+                )
+
+            assert client.portal is not None
+            client.portal.call(seed)
+            cms = {"X-ITAM-CMS-Token": cms_token, "X-ITAM-CMS-Actor-Id": str(consultant_id)}
+            for session in (consultant, cms):
+                dashboard = client.get(dashboard_path, headers=session)
+                self.assertEqual(dashboard.status_code, 200, dashboard.text)
+                self.assertEqual(dashboard.headers["cache-control"], "no-store")
+                body = dashboard.json()
+                self.assertEqual(set(body), {"usage", "incidents"})
+                self.assertEqual(len(body["usage"]), 1)
+                self.assertEqual(set(body["usage"][0]), {"week", "surface", "active_users", "actions"})
+                self.assertEqual(body["usage"][0]["surface"], "bot")
+                self.assertEqual(body["usage"][0]["active_users"], 10)
+                self.assertEqual(len(body["incidents"]), 1)
+                self.assertEqual(set(body["incidents"][0]), {"week", "category", "failures"})
+                self.assertEqual(body["incidents"][0]["failures"], 5)
+                for path in (
+                    "/api/v1/admin/events",
+                    "/api/v1/admin/series",
+                    "/api/v1/admin/knowledge/articles",
+                    "/api/v1/admin/coworking",
+                    "/api/v1/admin/roles/users",
+                    "/api/v1/admin/privacy-requests",
+                    "/api/v1/admin/analytics/usage",
+                    "/api/v1/admin/analytics/events.csv",
+                ):
+                    blocked = client.get(path, headers=session)
+                    self.assertEqual(blocked.status_code, 403, (path, blocked.text))
+                blocked = client.patch("/api/v1/admin/events/1", headers=session, json={"status": "draft"})
+                self.assertEqual(blocked.status_code, 403, blocked.text)
+            self.assertEqual(client.get("/api/v1/credit/bootstrap", headers=consultant).status_code, 403)
+            self.assertEqual(client.get("/api/v1/cms/analytics/usage", headers=cms).status_code, 403)
+            self.assertEqual(client.get("/api/v1/public/showcase", headers=consultant).status_code, 200)
+
+    def test_authenticated_admin_and_checkin_flow(self) -> None:
+        user_id = 800_000_000 + secrets.randbelow(100_000_000)
+        second_user_id = user_id + 1
+        suffix = secrets.token_hex(4)
+        settings = Settings(
+            _env_file=None,
+            bot_token=BOT_TOKEN,
+            bot_name="itam-test",
+            postgres_host=os.environ["POSTGRES_HOST"],
+            postgres_port=int(os.environ["POSTGRES_PORT"]),
+            postgres_db=os.environ["POSTGRES_DB"],
+            postgres_user=os.environ["POSTGRES_USER"],
+            postgres_password=os.environ["POSTGRES_PASSWORD"],
+            redis_host=os.environ["REDIS_HOST"],
+            redis_port=int(os.environ["REDIS_PORT"]),
+            secret="integration-web-secret-32-bytes-long",
+            community_owner_ids=str(user_id),
+            mini_app_url="https://community.example/app/",
+        )
+        with TestClient(create_app(settings=settings)) as client:
+            authentication = client.post(
+                "/api/v1/auth/telegram",
+                json={
+                    "init_data": telegram_init_data(user_id),
+                    "personal_data_consent": True,
+                },
+            )
+            self.assertEqual(authentication.status_code, 200, authentication.text)
+            self.assertIn("events", authentication.json())
+            self.assertIn("applications", authentication.json())
+            self.assertEqual(authentication.json()["bootstrap_errors"], [])
+            token = authentication.json()["token"]
+            headers = {"Authorization": f"Bearer {token}"}
+
+            showcase = client.get("/api/v1/public/showcase")
+            self.assertEqual(showcase.status_code, 200, showcase.text)
+            self.assertGreaterEqual(len(showcase.json()["opportunities"]), 10)
+            self.assertGreaterEqual(len(showcase.json()["mentors"]), 20)
+            self.assertNotIn(
+                "trebovaniya-k-readme",
+                {item["slug"] for item in showcase.json()["opportunities"]},
+            )
+            self.assertGreaterEqual(
+                sum(
+                    item["cover_image_url"] is not None
+                    for item in showcase.json()["opportunities"]
+                ),
+                10,
+            )
+            showcase_page = client.get(
+                "/api/v1/public/showcase/pages/kovorking-itam"
+            )
+            self.assertEqual(showcase_page.status_code, 200, showcase_page.text)
+            self.assertEqual(showcase_page.json()["slug"], "kovorking-itam")
+            self.assertGreater(len(showcase_page.json()["body"]), 1_000)
+            self.assertTrue(showcase_page.json()["cover_image_url"].endswith(".webp"))
+            nested_page = client.get(
+                "/api/v1/public/showcase/pages/trebovaniya-k-readme"
+            )
+            self.assertEqual(nested_page.status_code, 200, nested_page.text)
+            self.assertFalse(nested_page.json()["catalog_visible"])
+            admin_articles = client.get(
+                "/api/v1/admin/knowledge/articles", headers=headers
+            )
+            self.assertEqual(admin_articles.status_code, 200, admin_articles.text)
+            nested_summary = next(
+                item
+                for item in admin_articles.json()
+                if item["slug"] == "trebovaniya-k-readme"
+            )
+            admin_article = client.get(
+                f"/api/v1/admin/knowledge/articles/{nested_summary['id']}",
+                headers=headers,
+            )
+            self.assertEqual(admin_article.status_code, 200, admin_article.text)
+            self.assertGreater(len(admin_article.json()["body"]), 2_000)
+            mentors = client.get("/api/v1/mentors", headers=headers)
+            self.assertEqual(mentors.status_code, 200, mentors.text)
+            mentor_id = mentors.json()[0]["id"]
+            mentorship = client.post(
+                "/api/v1/mentorship/requests",
+                headers=headers,
+                json={
+                    "mentor_id": mentor_id,
+                    "goal": "Хочу выбрать профессиональный трек и составить план развития",
+                    "context": "Учусь и уже сделал несколько учебных проектов",
+                    "preferred_format": "Разовая встреча",
+                },
+            )
+            self.assertEqual(mentorship.status_code, 201, mentorship.text)
+            my_mentorship = client.get(
+                "/api/v1/me/mentorship/requests", headers=headers
+            )
+            self.assertEqual(my_mentorship.status_code, 200, my_mentorship.text)
+            self.assertEqual(my_mentorship.json()[0]["status"], "submitted")
+            self.assertNotIn(
+                "mentor_telegram_user_id", my_mentorship.json()[0]
+            )
+            admin_mentorship = client.get(
+                "/api/v1/admin/mentorship/requests", headers=headers
+            )
+            self.assertEqual(admin_mentorship.status_code, 200, admin_mentorship.text)
+            admin_request = next(
+                item
+                for item in admin_mentorship.json()
+                if item["id"] == mentorship.json()["id"]
+            )
+            self.assertIn("mentor_telegram_user_id", admin_request)
+            self.assertIn("mentor_telegram_username", admin_request)
+            accepted_mentorship = client.patch(
+                f"/api/v1/admin/mentorship/requests/{mentorship.json()['id']}",
+                headers=headers,
+                json={"status": "accepted"},
+            )
+            self.assertEqual(
+                accepted_mentorship.status_code, 200, accepted_mentorship.text
+            )
+            self.assertEqual(accepted_mentorship.json()["status"], "accepted")
+
+            starts_at = datetime.now(UTC) + timedelta(days=2)
+            campaign = client.post(
+                "/api/v1/admin/campaigns",
+                headers=headers,
+                json={
+                    "community_id": 1,
+                    "slug": f"web-campaign-{suffix}",
+                    "title": "Web campaign",
+                    "starts_at": starts_at.isoformat(),
+                    "ends_at": (starts_at + timedelta(days=14)).isoformat(),
+                    "status": "active",
+                    "leaderboard_enabled": True,
+                },
+            )
+            self.assertEqual(campaign.status_code, 201, campaign.text)
+            catalog = client.get(
+                "/api/v1/admin/attribution/catalog", headers=headers
+            )
+            self.assertEqual(catalog.status_code, 200, catalog.text)
+            self.assertTrue(catalog.json()["units"])
+            self.assertTrue(catalog.json()["activity_types"])
+            unit_id = catalog.json()["units"][0]["id"]
+            activity_type_id = catalog.json()["activity_types"][0]["id"]
+            event = client.post(
+                "/api/v1/admin/events",
+                headers=headers,
+                json={
+                    "community_id": 1,
+                    "campaign_id": campaign.json()["id"],
+                    "activity_origin": "own",
+                    "activity_type_id": activity_type_id,
+                    "lead_club_id": unit_id,
+                    "slug": f"web-event-{suffix}",
+                    "title": "Web event",
+                    "participation_policy": "open",
+                    "base_points": 2,
+                    "bonus_points_limit": 3,
+                    "occurrences": [
+                        {
+                            "starts_at": starts_at.isoformat(),
+                            "ends_at": (starts_at + timedelta(hours=2)).isoformat(),
+                            "place_name": "Test room",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(event.status_code, 201, event.text)
+            event_id = event.json()["id"]
+            occurrence_id = event.json()["occurrences"][0]["id"]
+            published = client.patch(
+                f"/api/v1/admin/events/{event_id}",
+                headers=headers,
+                json={"status": "published"},
+            )
+            self.assertEqual(published.status_code, 200, published.text)
+            self.assertEqual(
+                client.put(
+                    f"/api/v1/occurrences/{occurrence_id}/plan", headers=headers
+                ).status_code,
+                204,
+            )
+            session = client.post(
+                f"/api/v1/admin/occurrences/{occurrence_id}/attendance-sessions",
+                headers=headers,
+                json={"duration_seconds": 600},
+            )
+            self.assertEqual(session.status_code, 201, session.text)
+            challenge = client.get(
+                f"/api/v1/admin/attendance-sessions/{session.json()['id']}/challenge",
+                headers=headers,
+            )
+            self.assertEqual(challenge.status_code, 200, challenge.text)
+            checkin = client.post(
+                "/api/v1/attendance/check-in",
+                headers=headers,
+                json={"token": challenge.json()["token"]},
+            )
+            self.assertEqual(checkin.status_code, 200, checkin.text)
+            self.assertEqual(checkin.json()["awarded_points"], 2)
+            profile = client.patch(
+                "/api/v1/me/profile",
+                headers=headers,
+                json={"public_profile": True, "bio": "Integration profile"},
+            )
+            self.assertEqual(profile.status_code, 200, profile.text)
+            analytics = client.get(
+                f"/api/v1/admin/analytics/summary?campaign_id={campaign.json()['id']}",
+                headers=headers,
+            )
+            self.assertEqual(analytics.status_code, 200, analytics.text)
+            self.assertEqual(analytics.json()["attended"], 1)
+
+            second_authentication = client.post(
+                "/api/v1/auth/telegram",
+                json={
+                    "init_data": telegram_init_data(second_user_id),
+                    "personal_data_consent": True,
+                },
+            )
+            self.assertEqual(second_authentication.status_code, 200)
+            second_headers = {
+                "Authorization": f"Bearer {second_authentication.json()['token']}"
+            }
+            users = client.get(
+                f"/api/v1/admin/roles/users?query={second_user_id}",
+                headers=headers,
+            )
+            self.assertEqual(users.status_code, 200, users.text)
+            self.assertEqual(users.json()[0]["id"], second_user_id)
+            empty_users = client.get(
+                "/api/v1/admin/roles/users?query=",
+                headers=headers,
+            )
+            self.assertEqual(empty_users.status_code, 200, empty_users.text)
+            current_admin = next(
+                item for item in empty_users.json() if item["id"] == user_id
+            )
+            self.assertTrue(
+                any(role["role"] == "owner" for role in current_admin["roles"])
+            )
+            review_status = client.get(
+                "/api/v1/admin/roles/reviews/status", headers=headers
+            )
+            self.assertEqual(review_status.status_code, 200, review_status.text)
+            reviewed = client.post(
+                "/api/v1/admin/roles/reviews",
+                headers=headers,
+                json={"note": "Integration access review"},
+            )
+            self.assertEqual(reviewed.status_code, 200, reviewed.text)
+            self.assertIsNotNone(reviewed.json()["last_reviewed_at"])
+            roles_csv = client.get(
+                "/api/v1/admin/roles/export.csv?scope_type=platform",
+                headers=headers,
+            )
+            self.assertEqual(roles_csv.status_code, 200, roles_csv.text)
+            self.assertIn("owner", roles_csv.text)
+            unsafe_broadcast = client.post(
+                "/api/v1/admin/broadcasts",
+                headers=headers,
+                json={"audience": "admins", "message": "Missing schedule"},
+            )
+            self.assertEqual(unsafe_broadcast.status_code, 422, unsafe_broadcast.text)
+            broadcasts_before_preview = client.get(
+                "/api/v1/admin/broadcasts", headers=headers
+            )
+            self.assertEqual(broadcasts_before_preview.status_code, 200)
+            preflight = client.post(
+                "/api/v1/admin/broadcasts/preflight",
+                headers=headers,
+                json={"audience": "admins"},
+            )
+            self.assertEqual(preflight.status_code, 200, preflight.text)
+            self.assertGreaterEqual(preflight.json()["recipient_count"], 1)
+            broadcasts_after_preview = client.get(
+                "/api/v1/admin/broadcasts", headers=headers
+            )
+            self.assertEqual(
+                broadcasts_after_preview.json(), broadcasts_before_preview.json()
+            )
+            test_group = client.post(
+                "/api/v1/admin/broadcasts/test-groups",
+                headers=headers,
+                json={
+                    "title": f"Integration group {suffix}",
+                    "user_ids": [user_id, second_user_id],
+                },
+            )
+            self.assertEqual(test_group.status_code, 201, test_group.text)
+            self.assertEqual(
+                test_group.json()["member_user_ids"], [user_id, second_user_id]
+            )
+            scheduled_payload = {
+                "audience": "admins",
+                "message": "Safe scheduled integration message",
+                "scheduled_at": (
+                    datetime.now(UTC) + timedelta(days=1)
+                ).isoformat(),
+                "preview_id": preflight.json()["id"],
+            }
+            broadcast_headers = {
+                **headers,
+                "Idempotency-Key": f"integration-{suffix}",
+            }
+            scheduled_broadcast = client.post(
+                "/api/v1/admin/broadcasts",
+                headers=broadcast_headers,
+                json=scheduled_payload,
+            )
+            self.assertEqual(
+                scheduled_broadcast.status_code,
+                201,
+                scheduled_broadcast.text,
+            )
+            repeated_broadcast = client.post(
+                "/api/v1/admin/broadcasts",
+                headers=broadcast_headers,
+                json=scheduled_payload,
+            )
+            self.assertEqual(repeated_broadcast.status_code, 201)
+            self.assertEqual(
+                repeated_broadcast.json()["id"], scheduled_broadcast.json()["id"]
+            )
+            consumed_preview = client.post(
+                "/api/v1/admin/broadcasts",
+                headers={**headers, "Idempotency-Key": f"fresh-key-{suffix}"},
+                json=scheduled_payload,
+            )
+            self.assertEqual(consumed_preview.status_code, 409, consumed_preview.text)
+            cancelled_broadcast = client.delete(
+                f"/api/v1/admin/broadcasts/{scheduled_broadcast.json()['id']}",
+                headers=headers,
+            )
+            self.assertEqual(cancelled_broadcast.status_code, 204)
+            granted = client.post(
+                "/api/v1/admin/roles",
+                headers=headers,
+                json={
+                    "user_id": second_user_id,
+                    "role": "event_organizer",
+                    "scope_type": "event",
+                    "scope_id": event_id,
+                },
+            )
+            self.assertEqual(granted.status_code, 201, granted.text)
+            scoped_events = client.get(
+                "/api/v1/admin/events",
+                headers=second_headers,
+            )
+            self.assertEqual(scoped_events.status_code, 200, scoped_events.text)
+            self.assertEqual([item["id"] for item in scoped_events.json()], [event_id])
+            forbidden_edit = client.patch(
+                f"/api/v1/admin/events/{event_id}",
+                headers=second_headers,
+                json={"title": "Must not change"},
+            )
+            self.assertEqual(forbidden_edit.status_code, 403)
+            revoked = client.delete(
+                f"/api/v1/admin/roles/{granted.json()['id']}",
+                headers=headers,
+            )
+            self.assertEqual(revoked.status_code, 204, revoked.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

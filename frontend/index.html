@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0e0d0f" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="description" content="События и возможности IT at MISIS" />
+    <title>IT at MISIS — события</title>
+    <link rel="preconnect" href="https://telegram.org" crossorigin />
+    <script vite-ignore data-boot-protocol="2" src="%BASE_URL%boot-recovery.js"></script>
+    <!-- Keep this deferred compatibility load between the watchdog and the
+         local bootstrap. During a blue/green rollout, an older bootstrap may
+         still be served once and expects Telegram.WebApp to be preloaded. -->
+    <script defer src="https://telegram.org/js/telegram-web-app.js?63"></script>
+    <script defer vite-ignore src="%BASE_URL%telegram-bootstrap.js"></script>
+    <style>
+      html,body{margin:0;width:100%;min-width:0;min-height:100%;overflow-x:hidden;background:#0e0d0f;color:#fafafa}body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}.boot-shell{display:grid;min-height:100vh;place-content:center;justify-items:center;gap:18px;padding:24px;text-align:center}.boot-shell img{width:112px;height:auto}.boot-shell span{color:rgba(250,250,250,.62);font-size:13px}.boot-shell strong{font-size:20px}.boot-shell button,.boot-recovery button{border:1px solid rgba(250,250,250,.18);border-radius:999px;background:#fafafa;color:#171618;padding:12px 20px;font:600 15px inherit}.boot-shell[data-failed=true] .boot-spinner{display:none}.boot-spinner{width:24px;height:24px;border:2px solid rgba(250,250,250,.18);border-top-color:#8174e2;border-radius:50%;animation:boot-spin .8s linear infinite}.boot-recovery{position:fixed;z-index:2147483647;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;box-sizing:border-box;padding:28px;background:#0e0d0f;color:#fafafa;text-align:center}.boot-recovery>span{max-width:340px;color:rgba(250,250,250,.68);font-size:14px;line-height:1.5}.boot-recovery>strong{font-size:21px}.boot-recovery__icon{display:grid;width:46px;height:46px;place-content:center;border-radius:50%;background:rgba(220,81,81,.16);color:#ff8b8b!important;font-size:24px!important;font-weight:700}@keyframes boot-spin{to{transform:rotate(360deg)}}
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <main class="boot-shell" aria-busy="true" aria-label="Загрузка приложения">
+        <img alt="IT at MISIS" src="%BASE_URL%itam.svg" />
+        <span class="boot-spinner" aria-hidden="true"></span>
+        <span data-boot-message>Собираем твой ITAM…</span>
+        <button data-boot-retry hidden type="button">Повторить</button>
+      </main>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

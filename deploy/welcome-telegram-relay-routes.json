@@ -1,0 +1,18 @@
+[
+  {
+    "domain": ["api.telegram.org"],
+    "port": [443],
+    "action": "route",
+    "outbound": "direct",
+    "override_address": "172.22.0.1",
+    "override_port": 1443
+  },
+  {
+    "ip_cidr": ["149.154.160.0/20", "2001:67c:4e8::/48"],
+    "port": [443],
+    "action": "route",
+    "outbound": "direct",
+    "override_address": "172.22.0.1",
+    "override_port": 1443
+  }
+]

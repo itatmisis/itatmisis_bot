@@ -1,0 +1,15 @@
+.profile-attendance-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 20px 0; }
+.profile-attendance-link, .personal-attendance-course { display: flex; width: 100%; min-width: 0; align-items: center; gap: 14px; padding: 18px; text-align: left; color: inherit; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); }
+.profile-attendance-link > span, .personal-attendance-course > span:nth-child(2) { flex: 1; min-width: 0; }
+.profile-attendance-link strong, .personal-attendance-course strong { display: block; overflow-wrap: anywhere; }
+.profile-attendance-link small, .personal-attendance-course small { display: block; margin-top: 5px; color: var(--muted); }
+.personal-attendance-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
+.personal-attendance-caption { color: var(--muted); margin-bottom: 20px; }
+.personal-attendance-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.personal-attendance-visit { display: flex; align-items: flex-start; gap: 14px; padding: 18px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); }
+.personal-attendance-visit > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.personal-attendance-visit strong, .personal-attendance-visit time, .personal-attendance-visit small { display: block; }
+.personal-attendance-visit time:not(strong time), .personal-attendance-visit small { margin-top: 6px; color: var(--muted); }
+.personal-attendance-icon { flex-shrink: 0; display: grid; place-items: center; width: 40px; height: 40px; color: var(--accent); background: var(--accent-soft, rgba(142, 109, 255, .12)); border-radius: 12px; }
+.personal-attendance-confirmed { color: var(--accent); padding-top: 10px; }
+@media (max-width: 560px) { .profile-attendance-nav { grid-template-columns: 1fr; } .personal-attendance-visit, .personal-attendance-course { padding: 14px; gap: 10px; } }

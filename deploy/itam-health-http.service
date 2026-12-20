@@ -1,0 +1,18 @@
+[Unit]
+Description=Local health endpoints for Uptime Kuma
+After=itam-health-collect.service
+
+[Service]
+ExecStart=/usr/local/sbin/itam-server-health --serve
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=64M
+CPUQuota=10%
+
+[Install]
+WantedBy=multi-user.target

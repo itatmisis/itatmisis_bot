@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from community.access import (
+    ResourceScope,
+    can_use_club_attribution,
+    has_permission,
+    has_permission_in_any_scope,
+)
+from community.knowledge import (
+    KnowledgeArticle,
+    KnowledgeArticleCreate,
+    KnowledgeArticleSummary,
+    KnowledgeArticleUpdate,
+    KnowledgeSection,
+    KnowledgeService,
+)
+from web.dependencies import CurrentUser, get_knowledge_service
+
+
+router = APIRouter(prefix="/api/v1/admin/knowledge", tags=["admin-knowledge"])
+
+
+@router.get("/sections", response_model=list[KnowledgeSection])
+async def list_sections(
+    user: CurrentUser,
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    community_id: int = 1,
+) -> list[KnowledgeSection]:
+    if not has_permission_in_any_scope(user, "content.write"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    return await service.repository.list_sections(community_id=community_id)
+
+
+@router.get("/articles", response_model=list[KnowledgeArticleSummary])
+async def list_articles(
+    user: CurrentUser,
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    community_id: int = 1,
+) -> list[KnowledgeArticleSummary]:
+    broad_access = has_permission(
+        user,
+        "content.write",
+        ResourceScope(community_id=community_id),
+    )
+    if not broad_access and not any(
+        role.scope_type == "club" and role.scope_id is not None
+        for role in user.roles
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    articles = await service.repository.list_articles(
+        user_id=user.id,
+        community_id=community_id,
+        section_slug=None,
+        article_type=None,
+        query=None,
+        include_unpublished=True,
+    )
+    if broad_access:
+        return articles
+    return [
+        article
+        for article in articles
+        if has_permission(
+            user,
+            "content.write",
+            ResourceScope(
+                community_id=community_id,
+                club_id=article.attribution.lead_club_id,
+            ),
+        )
+    ]
+
+
+@router.get("/articles/{article_id}", response_model=KnowledgeArticle)
+async def get_article(
+    article_id: int,
+    user: CurrentUser,
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> KnowledgeArticle:
+    community_id = await service.repository.get_article_community_id(article_id)
+    if community_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
+    article = await service.repository.get_article(
+        article_id=article_id,
+        user_id=user.id,
+        include_unpublished=True,
+    )
+    if article is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Article not found"
+        )
+    if not has_permission(
+        user,
+        "content.write",
+        ResourceScope(
+            community_id=community_id,
+            club_id=article.attribution.lead_club_id,
+        ),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    return article
+
+
+@router.post(
+    "/articles",
+    response_model=KnowledgeArticle,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_article(
+    payload: KnowledgeArticleCreate,
+    user: CurrentUser,
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> KnowledgeArticle:
+    community_id = await service.repository.get_section_community_id(payload.section_id)
+    if community_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Section not found"
+        )
+    if not has_permission(
+        user,
+        "content.write",
+        ResourceScope(community_id=community_id, club_id=payload.lead_club_id),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if not can_use_club_attribution(
+        user,
+        "content.write",
+        community_id=community_id,
+        lead_club_id=payload.lead_club_id,
+        participating_club_ids=payload.participating_club_ids,
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    return await service.create_article(payload, actor_id=user.id)
+
+
+@router.patch("/articles/{article_id}", response_model=KnowledgeArticle)
+async def update_article(
+    article_id: int,
+    payload: KnowledgeArticleUpdate,
+    user: CurrentUser,
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> KnowledgeArticle:
+    community_id = await service.repository.get_article_community_id(article_id)
+    if community_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Article not found"
+        )
+    current = await service.repository.get_article(
+        article_id=article_id,
+        user_id=user.id,
+        include_unpublished=True,
+    )
+    if current is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Article not found"
+        )
+    if not has_permission(
+        user,
+        "content.write",
+        ResourceScope(
+            community_id=community_id,
+            club_id=current.attribution.lead_club_id,
+        ),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if not can_use_club_attribution(
+        user,
+        "content.write",
+        community_id=community_id,
+        lead_club_id=(
+            payload.lead_club_id
+            if "lead_club_id" in payload.model_fields_set
+            else current.attribution.lead_club_id
+        ),
+        participating_club_ids=(
+            payload.participating_club_ids
+            if payload.participating_club_ids is not None
+            else current.attribution.participating_club_ids
+        ),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    try:
+        result = await service.update_article(article_id, payload, actor_id=user.id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Article not found"
+        )
+    return result

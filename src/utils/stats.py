@@ -1,11 +1,16 @@
 import datetime as dt
 import aiofiles
 import csv
+import tempfile
 from repositories.users.models import TelegramUser
+
 
 # TODO: create stats service
 async def users_table(admin_id: int, users: list[TelegramUser]):
-    filename = f"{admin_id}_{dt.datetime.now().isoformat()}.csv"
+    with tempfile.NamedTemporaryFile(
+        prefix=f"itam-users-{admin_id}-", suffix=".csv", delete=False
+    ) as temporary_file:
+        filename = temporary_file.name
     fieldnames = [
         "timestamp",
         "tg_id",

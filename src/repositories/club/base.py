@@ -3,10 +3,10 @@ import datetime as dt
 from abc import ABC, abstractmethod
 from .models import ClubInfo
 
-class ClubRepositoryBase(ABC):
 
+class ClubRepositoryBase(ABC):
     @abstractmethod
-    def get_club_info(self, club: str) -> ClubInfo | None:
+    async def get_club_info(self, club: str) -> ClubInfo | None:
         """Получение информации о клубе
 
         Args:
@@ -18,7 +18,9 @@ class ClubRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def set_club_notifications(self, tg_id: int, subscribed: bool, club: str) -> None:
+    async def set_club_notifications(
+        self, tg_id: int, subscribed: bool, club: str
+    ) -> None:
         """Обновляет статус подписки на уведомления отт клуба
 
         Args:
@@ -29,12 +31,12 @@ class ClubRepositoryBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_club_notifications(self, tg_id: int, club: str) -> bool:
+    async def get_club_notifications(self, tg_id: int, club: str) -> bool:
         """Проверяет подписал ли пользователь на уведомления от клуба"""
         raise NotImplementedError
 
     @abstractmethod
-    def get_club_subscribed(self, club: str) -> list[int]:
+    async def get_club_subscribed(self, club: str) -> list[int]:
         """Получение пользователей подписанных на уведомления от клуба
 
         Returns:
