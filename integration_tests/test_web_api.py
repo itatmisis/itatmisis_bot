@@ -272,9 +272,48 @@ class WebApiIntegrationTests(unittest.TestCase):
                         json={"status": "draft"},
                     )
                     self.assertEqual(blocked.status_code, 403, blocked.text)
+                student_boot = client.get("/api/v1/credit/bootstrap", headers=consultant)
+                self.assertEqual(student_boot.status_code, 200, student_boot.text)
+                boot_body = student_boot.json()
+                self.assertIsNone(boot_body["access"])
+                for campaign in boot_body["campaigns"]:
+                    self.assertNotIn("members", campaign["config"])
                 self.assertEqual(
-                    client.get("/api/v1/credit/bootstrap", headers=consultant).status_code,
-                    403,
+                    client.get(
+                        "/api/v1/credit/selection-summary", headers=consultant
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.get("/api/v1/credit/records", headers=consultant).status_code,
+                    200,
+                )
+                sample_uuid = "00000000-0000-0000-0000-000000000001"
+                for credit_method, credit_path in (
+                    ("GET", "/api/v1/credit/records?staff=true"),
+                    ("GET", "/api/v1/credit/records?staff=false&staff=true"),
+                    ("GET", f"/api/v1/credit/records?student_id={sample_uuid}"),
+                    ("GET", "/api/v1/credit/access"),
+                    ("GET", "/api/v1/credit/staff-users"),
+                    ("GET", "/api/v1/credit/students"),
+                    ("GET", "/api/v1/credit/exports?campaign_id=1"),
+                    ("GET", "/api/v1/credit/notifications"),
+                    ("POST", "/api/v1/credit/subjects?imported=true"),
+                    ("POST", "/api/v1/credit/catalog/course?campaign_id=1&verified=true"),
+                    ("POST", f"/api/v1/credit/records/{sample_uuid}/review"),
+                    ("POST", "/api/v1/credit/campaigns"),
+                ):
+                    blocked_credit = client.request(
+                        credit_method, credit_path, headers=consultant
+                    )
+                    self.assertEqual(
+                        blocked_credit.status_code,
+                        403,
+                        (credit_method, credit_path, blocked_credit.text),
+                    )
+                self.assertEqual(
+                    client.get("/api/v1/credit/bootstrap", headers=cms).status_code,
+                    401,
                 )
                 self.assertEqual(
                     client.get("/api/v1/cms/analytics/usage", headers=cms).status_code,

@@ -287,7 +287,7 @@ export default function StudentCredit({ onClose, startNew = false, trial = false
     {!inSubView && (
       <div className="ac-toolbar">
         <button type="button" className="ac-secondary" onClick={onClose}>← В ITAM</button>
-        <button type="button" className="ac-secondary" onClick={refresh}>{error ? 'Повторить' : 'Обновить'}</button>
+        {!error && <button type="button" className="ac-secondary" onClick={refresh}>Обновить</button>}
       </div>
     )}
     {trial && <Notice>🧪 Тест выбора предметов</Notice>}
