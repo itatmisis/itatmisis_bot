@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 
@@ -32,7 +33,7 @@ class WorkerHeartbeat:
 def _process_alive(pid: int) -> bool:
     if pid <= 0:
         return False
-    if os.name == "nt":
+    if sys.platform == "win32":
         # On Windows, signal.CTRL_C_EVENT == 0, so os.kill(pid, 0) broadcasts
         # CTRL_C_EVENT to the console process group instead of probing liveness.
         import ctypes
