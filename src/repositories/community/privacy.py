@@ -33,6 +33,7 @@ class PostgresPrivacyRepository:
             )
         except asyncpg.UniqueViolationError as error:
             raise ValueError("an active request of this type already exists") from error
+        assert row is not None
         return PrivacyRequestView(**dict(row))
 
     async def list_user(self, *, user_id: int) -> list[PrivacyRequestView]:

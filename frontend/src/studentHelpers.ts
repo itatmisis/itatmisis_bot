@@ -16,7 +16,7 @@ export interface AppealOccurrenceCandidate {
   id: number;
   title: string;
   startsAt: string;
-  source: "attended" | "planned" | "catalog";
+  source: "attended" | "past" | "planned" | "catalog";
 }
 
 export interface EventWithOccurrence {
@@ -46,6 +46,7 @@ export function filterOpportunitiesCourses<T extends SearchableCourse>(
 
 export function buildAppealOccurrenceOptions(sources: {
   attended?: readonly EventWithOccurrence[];
+  past?: readonly EventWithOccurrence[];
   planned?: readonly EventWithOccurrence[];
   catalog?: readonly EventWithOccurrence[];
 }): AppealOccurrenceCandidate[] {
@@ -71,6 +72,7 @@ export function buildAppealOccurrenceOptions(sources: {
     }
   };
   add(sources.attended, "attended");
+  add(sources.past, "past");
   add(sources.planned, "planned");
   add(sources.catalog, "catalog");
   return Array.from(byId.values()).sort(

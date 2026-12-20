@@ -2,10 +2,32 @@ from __future__ import annotations
 
 import secrets
 from datetime import timedelta
+from typing import Any, cast
 
 from academic_credit.models import CreditError, now
 from community.auth import hash_session_token
 from repositories.community.auth import PostgresAuthRepository
+
+
+class _ConnectionAcquire:
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    async def __aenter__(self) -> Any:
+        return self._db
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        return False
+
+
+class _SingleConnectionPool:
+    """Reuse an already-acquired DB connection without nested pool.acquire()."""
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    def acquire(self) -> _ConnectionAcquire:
+        return _ConnectionAcquire(self._db)
 
 
 async def create_login(service, bot_username):
@@ -51,9 +73,9 @@ async def poll_login(service, poll):
             raise CreditError("Вход истёк. Начните заново.", 410)
         if not login["user_id"]:
             return {"state": "pending"}
-        user = await PostgresAuthRepository(service.pool).get_user(
-            user_id=login["user_id"]
-        )
+        user = await PostgresAuthRepository(
+            cast(Any, _SingleConnectionPool(db))
+        ).get_user(user_id=login["user_id"])
         if not user:
             raise CreditError("Пользователь не найден", 403)
         await service.require_staff(user, db)

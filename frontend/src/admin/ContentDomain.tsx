@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { MarkdownContent } from "../MarkdownContent";
 import type { AttributionCatalog, AdminClubPageMember, ClubMemberCandidate, Campaign, KnowledgeArticle, KnowledgeArticleSummary, KnowledgeSection, Series } from "../types";
 import { EmptyState, Icon, LoadingState, SectionHeading, StatusPill } from "../ui";

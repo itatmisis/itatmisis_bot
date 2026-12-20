@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { saveBlob } from "../downloads";
 import { AttendanceExportButtons } from "../AttendanceExportButtons";
 import { EventPlansDialog } from "../EventPlansDialog";

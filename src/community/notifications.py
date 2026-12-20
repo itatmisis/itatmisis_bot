@@ -147,6 +147,61 @@ class PostgresNotificationQueue:
     async def cancel(self, broadcast_id: str) -> bool:
         return await self.repository.cancel(broadcast_id)
 
+    async def cancel_many(self, broadcast_ids: list[str]) -> int:
+        return await self.repository.cancel_many(broadcast_ids)
+
+    async def enqueue_many(
+        self,
+        *,
+        actor_id: int | None,
+        items: list[tuple[str, int, str, datetime]],
+        disable_notification: bool = False,
+    ) -> list[str]:
+        created = await self.repository.enqueue_explicit_batch(
+            actor_id=actor_id,
+            items=items,
+            disable_notification=disable_notification,
+        )
+        if created:
+            await self.audit.record(
+                actor_id=actor_id,
+                action="notification.queued",
+                entity_type="broadcast",
+                entity_id=created[0],
+                details={
+                    "recipient_count": len(created),
+                    "batch_count": len(created),
+                },
+            )
+        return created
+
+    async def replace_reminders(
+        self,
+        *,
+        cancel_ids: list[str],
+        items: list[tuple[str, int, str, datetime]],
+        actor_id: int | None,
+        disable_notification: bool = False,
+    ) -> list[str]:
+        created = await self.repository.replace_reminders(
+            cancel_ids=cancel_ids,
+            items=items,
+            actor_id=actor_id,
+            disable_notification=disable_notification,
+        )
+        if created:
+            await self.audit.record(
+                actor_id=actor_id,
+                action="notification.queued",
+                entity_type="broadcast",
+                entity_id=created[0],
+                details={
+                    "recipient_count": len(created),
+                    "batch_count": len(created),
+                },
+            )
+        return created
+
 
 class CommunityNotificationService:
     REMINDER_OFFSETS = (timedelta(hours=24), timedelta(hours=1))
@@ -329,36 +384,131 @@ class CommunityNotificationService:
         ):
             await self.sync_user_reminders(occurrence_id, user_id)
 
+    def _build_occurrence_reminder_items(
+        self,
+        occurrence: NotificationOccurrence,
+        recipients: list[int],
+        *,
+        now: datetime,
+    ) -> list[tuple[str, int, str, datetime]]:
+        if occurrence.status == "cancelled" or not recipients:
+            return []
+        local_starts_at = occurrence.starts_at.astimezone(self.timezone)
+        stream_url = _extract_stream_url(occurrence)
+        stream_line = (
+            f'Трансляция: <a href="{escape(stream_url, quote=True)}">подключиться</a>\n'
+            if stream_url
+            else ""
+        )
+        escaped_title = escape(occurrence.title)
+        escaped_place = escape(occurrence.place_name or "будет уточнено")
+        due_offsets: list[tuple[int, datetime]] = []
+        for offset in self.REMINDER_OFFSETS:
+            run_at = occurrence.starts_at - offset
+            if run_at > now:
+                due_offsets.append((int(offset.total_seconds() // 60), run_at))
+        if not due_offsets:
+            return []
+        items: list[tuple[str, int, str, datetime]] = []
+        for user_id in recipients:
+            for minutes, run_at in due_offsets:
+                delivery_id = self._reminder_id(occurrence.id, user_id, minutes)
+                message = (
+                    f"⏰ <b>{escaped_title}</b>\n"
+                    f"Начало: {local_starts_at:%d.%m.%Y %H:%M}\n"
+                    f"Место: {escaped_place}\n"
+                    f"{stream_line}\n"
+                    f'<a href="{escape(self._event_url(occurrence.event_id, delivery_id=delivery_id, content=f"reminder_{minutes}m"), quote=True)}">'
+                    "Открыть событие</a>"
+                )
+                items.append((delivery_id, user_id, message, run_at))
+        return items
+
+    def _queue_method(self, name: str):
+        queue_vars = getattr(self.queue, "__dict__", {})
+        method = getattr(type(self.queue), name, None)
+        if callable(method):
+            return getattr(self.queue, name)
+        candidate = queue_vars.get(name)
+        return candidate if callable(candidate) else None
+
+    def _repo_method(self, name: str):
+        repo_vars = getattr(self.repository, "__dict__", {})
+        method = getattr(type(self.repository), name, None)
+        if callable(method):
+            return getattr(self.repository, name)
+        candidate = repo_vars.get(name)
+        return candidate if callable(candidate) else None
+
     async def schedule_event_reminders(
         self,
         event_id: int,
         *,
         actor_id: int | None = None,
     ) -> None:
-        for occurrence_id in await self.repository.get_event_occurrences(event_id):
-            occurrence = await self.repository.get_occurrence(occurrence_id)
+        occurrence_ids = await self.repository.get_event_occurrences(event_id)
+        if not occurrence_ids:
+            return
+        get_many = self._repo_method("get_occurrences_by_ids")
+        occurrences_map = (
+            await get_many(occurrence_ids)
+            if get_many is not None and len(occurrence_ids) > 1
+            else None
+        )
+        enqueue_many = self._queue_method("enqueue_many")
+        now = datetime.now(UTC)
+        all_items: list[tuple[str, int, str, datetime]] = []
+        for occurrence_id in occurrence_ids:
+            occurrence = (
+                occurrences_map.get(occurrence_id)
+                if occurrences_map is not None
+                else await self.repository.get_occurrence(occurrence_id)
+            )
             if occurrence is None or occurrence.status == "cancelled":
                 continue
-            for user_id in await self.repository.get_occurrence_recipients(
-                occurrence_id
-            ):
-                await self.schedule_user_reminders(
-                    occurrence_id,
-                    user_id,
-                    actor_id=actor_id,
-                    occurrence=occurrence,
+            recipients = await self.repository.get_occurrence_recipients(occurrence_id)
+            if enqueue_many is not None:
+                all_items.extend(
+                    self._build_occurrence_reminder_items(
+                        occurrence,
+                        recipients,
+                        now=now,
+                    )
                 )
+            else:
+                for user_id in recipients:
+                    await self.schedule_user_reminders(
+                        occurrence_id,
+                        user_id,
+                        actor_id=actor_id,
+                        now=now,
+                        occurrence=occurrence,
+                    )
+        if enqueue_many is not None and all_items:
+            await enqueue_many(actor_id=actor_id, items=all_items)
 
     async def cancel_event_reminders(self, event_id: int) -> None:
+        cancel_many = self._queue_method("cancel_many")
+        cancel_ids: list[str] = []
         for occurrence_id in await self.repository.get_event_occurrences(
             event_id,
             include_hidden=True,
         ):
-            for user_id in await self.repository.get_occurrence_recipients(
+            recipients = await self.repository.get_occurrence_recipients(
                 occurrence_id,
                 include_hidden=True,
-            ):
-                await self.cancel_user_reminders(occurrence_id, user_id)
+            )
+            for user_id in recipients:
+                for offset in self.REMINDER_OFFSETS:
+                    minutes = int(offset.total_seconds() // 60)
+                    cancel_ids.append(self._reminder_id(occurrence_id, user_id, minutes))
+        if not cancel_ids:
+            return
+        if cancel_many is not None:
+            await cancel_many(cancel_ids)
+            return
+        for broadcast_id in cancel_ids:
+            await self.queue.cancel(broadcast_id)
 
     async def notify_occurrence_changed(
         self,
@@ -429,16 +579,50 @@ class CommunityNotificationService:
         actor_id: int,
         now: datetime,
     ) -> None:
-        for user_id in recipients:
-            await self.cancel_user_reminders(occurrence.id, user_id)
-            if occurrence.status != "cancelled":
-                await self.schedule_user_reminders(
-                    occurrence.id,
-                    user_id,
-                    actor_id=actor_id,
-                    now=now,
-                    occurrence=occurrence,
-                )
+        if not recipients:
+            return
+        cancel_ids = [
+            self._reminder_id(
+                occurrence.id,
+                user_id,
+                int(offset.total_seconds() // 60),
+            )
+            for user_id in recipients
+            for offset in self.REMINDER_OFFSETS
+        ]
+        items = self._build_occurrence_reminder_items(
+            occurrence,
+            recipients,
+            now=now,
+        )
+        replace_reminders = self._queue_method("replace_reminders")
+        if replace_reminders is not None:
+            await replace_reminders(
+                cancel_ids=cancel_ids,
+                items=items,
+                actor_id=actor_id,
+            )
+            return
+        cancel_many = self._queue_method("cancel_many")
+        if cancel_many is not None:
+            await cancel_many(cancel_ids)
+        else:
+            for broadcast_id in cancel_ids:
+                await self.queue.cancel(broadcast_id)
+        if not items:
+            return
+        enqueue_many = self._queue_method("enqueue_many")
+        if enqueue_many is not None:
+            await enqueue_many(actor_id=actor_id, items=items)
+            return
+        for delivery_id, user_id, message, run_at in items:
+            await self.queue.enqueue(
+                broadcast_id=delivery_id,
+                actor_id=actor_id,
+                user_ids=[user_id],
+                message=message,
+                run_at=run_at,
+            )
 
     async def notify_application_status(
         self,

@@ -1,4 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
+import { registerCacheInvalidator } from "./api";
 
 export const queryKeys = {
   broadcasts: ["broadcasts"] as const,
@@ -15,4 +16,12 @@ export const appQueryClient = new QueryClient({
       refetchOnWindowFocus: false,
     },
   },
+});
+
+registerCacheInvalidator((mode) => {
+  if (mode === "clear") {
+    appQueryClient.clear();
+    return;
+  }
+  void appQueryClient.invalidateQueries();
 });

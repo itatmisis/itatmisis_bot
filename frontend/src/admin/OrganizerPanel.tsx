@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { ScheduledCheckins } from "../ScheduledCheckins";
 import { useLiveQr } from "../useLiveQr";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { AttendanceExportButtons } from "../AttendanceExportButtons";
 import type { AttendanceRecord, AttendanceSession, AttendanceDisplayLink, EventSummary, Occurrence, UserLookup } from "../types";
 import { EmptyState, formatDateTime, Icon, LoadingState, StatusPill } from "../ui";

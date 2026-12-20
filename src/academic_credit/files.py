@@ -20,7 +20,7 @@ IMAGE_DECODE_SEMAPHORE = asyncio.Semaphore(2)
 log = logging.getLogger("uvicorn.error")
 
 
-def inspect_file(data: bytes) -> tuple[str, str]:
+def inspect_file(data: bytes) -> tuple[str, str, str]:
     if not data:
         raise CreditError("Файл пустой. Сохраните его заново и выберите новую копию.", 413)
     if len(data) > MAX_FILE_BYTES:
@@ -38,7 +38,7 @@ def inspect_file(data: bytes) -> tuple[str, str]:
             raise CreditError(
                 "PDF повреждён, защищён паролем или содержит больше 200 страниц", 422
             ) from error
-        return "pdf", "application/pdf"
+        return "pdf", "application/pdf", hashlib.sha256(data).hexdigest()
     try:
         with Image.open(io.BytesIO(data)) as image:
             if image.format not in IMAGE_EXTENSIONS:
@@ -77,7 +77,22 @@ def inspect_file(data: bytes) -> tuple[str, str]:
             "Не удалось прочитать изображение. Сохраните его заново в PNG или JPEG и повторите загрузку.",
             422,
         ) from error
-    return extension, "image/" + ("jpeg" if extension == "jpg" else extension)
+    return (
+        extension,
+        "image/" + ("jpeg" if extension == "jpg" else extension),
+        hashlib.sha256(data).hexdigest(),
+    )
+
+
+def _write_file_bytes(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(content)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def file_path(root: Path, file: dict) -> Path:
@@ -98,42 +113,54 @@ async def upload(
     if preview["status"] not in ("draft", "revision"):
         raise CreditError("Материалы отправленной версии нельзя изменять")
     async with IMAGE_DECODE_SEMAPHORE:
-        extension, content_type = await asyncio.to_thread(inspect_file, content)
-    identifier = uuid4()
-    async with service.pool.acquire() as db, db.transaction():
-        record = await service.record(record_id, db, True)
-        if record["user_id"] != user.id or record["kind"] != "achievement":
-            raise CreditError("Заявка не найдена", 404)
-        if record["status"] not in ("draft", "revision"):
-            raise CreditError("Материалы отправленной версии нельзя изменять")
-        digest = hashlib.sha256(content).hexdigest()
-        # A lost HTTP response must not create another copy when the student retries.
+        extension, content_type, digest = await asyncio.to_thread(inspect_file, content)
+    # Fast read-only dedup before writing up to 20 MB to disk on client retry.
+    async with service.pool.acquire() as db:
         existing = await db.fetchrow(
             """SELECT id,name,category,content_type,size_bytes,extension FROM ac_files
             WHERE record_id=$1 AND owner_id=$2 AND sha256=$3 AND category=$4
             ORDER BY created_at LIMIT 1""",
             record_id, user.id, digest, category,
         )
-        if existing:
-            if not file_path(root, existing).is_file():
-                raise CreditError("Материал временно недоступен. Сообщите администратору.", 404)
-            return {key: existing[key] for key in ("id", "name", "category", "content_type", "size_bytes")}
-        if len(record.get("data", {}).get("file_ids", [])) >= MAX_ACHIEVEMENT_FILES:
-            raise CreditError("К заявке можно прикрепить до 20 файлов. Уберите лишние и повторите загрузку.", 422)
-        # Bound uploads awaiting attachment. Files retained by previous versions
-        # must not consume a lifetime quota when the student replaces materials.
-        count = await db.fetchval(
-            """SELECT count(*) FROM ac_files f WHERE f.record_id=$1
-            AND NOT EXISTS (SELECT 1 FROM ac_versions v WHERE v.record_id=f.record_id
-                AND v.data->'file_ids' ? f.id::text)""", record_id
-        )
-        if count >= 60:
-            raise CreditError("Слишком много файлов ожидают прикрепления. Сохраните загруженные файлы в черновике и повторите загрузку.")
-        file = {"id": identifier, "extension": extension}
-        path = file_path(root, file)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        try:
+    if existing:
+        if not await asyncio.to_thread(file_path(root, existing).is_file):
+            raise CreditError("Материал временно недоступен. Сообщите администратору.", 404)
+        return {key: existing[key] for key in ("id", "name", "category", "content_type", "size_bytes")}
+    identifier = uuid4()
+    file = {"id": identifier, "extension": extension}
+    path = file_path(root, file)
+    committed = False
+    try:
+        # Perform disk I/O outside the FOR UPDATE DB transaction to keep locks short.
+        await asyncio.to_thread(_write_file_bytes, path, content)
+        async with service.pool.acquire() as db, db.transaction():
+            record = await service.record(record_id, db, True)
+            if record["user_id"] != user.id or record["kind"] != "achievement":
+                raise CreditError("Заявка не найдена", 404)
+            if record["status"] not in ("draft", "revision"):
+                raise CreditError("Материалы отправленной версии нельзя изменять")
+            # Re-check dedup under FOR UPDATE lock in case of concurrent identical retries.
+            existing = await db.fetchrow(
+                """SELECT id,name,category,content_type,size_bytes,extension FROM ac_files
+                WHERE record_id=$1 AND owner_id=$2 AND sha256=$3 AND category=$4
+                ORDER BY created_at LIMIT 1""",
+                record_id, user.id, digest, category,
+            )
+            if existing:
+                if not await asyncio.to_thread(file_path(root, existing).is_file):
+                    raise CreditError("Материал временно недоступен. Сообщите администратору.", 404)
+                return {key: existing[key] for key in ("id", "name", "category", "content_type", "size_bytes")}
+            if len(record.get("data", {}).get("file_ids", [])) >= MAX_ACHIEVEMENT_FILES:
+                raise CreditError("К заявке можно прикрепить до 20 файлов. Уберите лишние и повторите загрузку.", 422)
+            # Bound uploads awaiting attachment. Files retained by previous versions
+            # must not consume a lifetime quota when the student replaces materials.
+            count = await db.fetchval(
+                """SELECT count(*) FROM ac_files f WHERE f.record_id=$1
+                AND NOT EXISTS (SELECT 1 FROM ac_versions v WHERE v.record_id=f.record_id
+                    AND v.data->'file_ids' ? f.id::text)""", record_id
+            )
+            if count >= 60:
+                raise CreditError("Слишком много файлов ожидают прикрепления. Сохраните загруженные файлы в черновике и повторите загрузку.")
             result = await db.fetchrow(
                 """INSERT INTO ac_files(id,record_id,owner_id,name,category,content_type,size_bytes,sha256,extension)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,name,category,content_type,size_bytes""",
@@ -150,7 +177,12 @@ async def upload(
             await service.audit(
                 db, user.id, "file.uploaded", record_id, {"file_id": str(identifier)}
             )
-        except Exception:
-            path.unlink(missing_ok=True)
-            raise
+        committed = True
         return dict(result)
+    except BaseException:
+        if not committed:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        if not committed:
+            path.unlink(missing_ok=True)

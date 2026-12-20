@@ -47,7 +47,10 @@ class PostgresAuthRepository:
                 await self._upsert_identity(connection, identity)
 
     @staticmethod
-    async def _upsert_identity(connection: asyncpg.Connection, identity: TelegramIdentity) -> None:
+    async def _upsert_identity(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        identity: TelegramIdentity,
+    ) -> None:
         await connection.execute(
             """
             INSERT INTO telegram_users (
@@ -103,8 +106,11 @@ class PostgresAuthRepository:
 
     @staticmethod
     async def _create_session(
-        connection: asyncpg.Connection, *, token_hash: str,
-        user_id: int, expires_at: datetime,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        *,
+        token_hash: str,
+        user_id: int,
+        expires_at: datetime,
     ) -> None:
         await connection.execute(
             """
@@ -160,7 +166,7 @@ class PostgresAuthRepository:
 
     @staticmethod
     async def _load_user(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         user_id: int | None,
         token_hash: str | None = None,
@@ -297,7 +303,10 @@ class PostgresAuthRepository:
             await self._ensure_platform_owner(connection, user_id)
 
     @staticmethod
-    async def _ensure_platform_owner(connection: asyncpg.Connection, user_id: int) -> None:
+    async def _ensure_platform_owner(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        user_id: int,
+    ) -> None:
         await connection.execute(
             """
             INSERT INTO community_role_assignments (

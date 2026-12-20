@@ -79,7 +79,7 @@ class PostgresAchievementRepository:
 
     @staticmethod
     async def _replace_levels(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         achievement_id: int,
         levels: List[AchievementLevel],
     ) -> None:

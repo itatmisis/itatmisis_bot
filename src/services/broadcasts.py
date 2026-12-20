@@ -35,6 +35,10 @@ class BroadcastAlreadyRunningError(RuntimeError):
     """Raised when a broadcast is claimed while already executing in this process."""
 
 
+class BroadcastInterruptedError(RuntimeError):
+    """Raised when broadcast execution pauses cleanly for graceful shutdown."""
+
+
 def delivery_failure(error: Exception) -> tuple[str, bool]:
     """Persist only safe categories; never save Telegram's raw description."""
     if isinstance(error, TelegramForbiddenError):
@@ -131,18 +135,27 @@ class AsyncRateLimiter:
         async with self._lock:
             self._paused_until = max(self._paused_until, monotonic() + max(0, seconds))
 
-    async def wait(self) -> None:
+    async def wait(self, stop_event: asyncio.Event | None = None) -> bool:
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return False
             async with self._lock:
                 now = monotonic()
                 slot = max(now, self._next_slot, self._paused_until)
                 delay = slot - now
                 self._next_slot = slot + self.interval
             if delay:
-                await asyncio.sleep(delay)
+                if stop_event is None:
+                    await asyncio.sleep(delay)
+                else:
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                        return False
+                    except TimeoutError:
+                        pass
             async with self._lock:
                 if monotonic() >= self._paused_until:
-                    return
+                    return True
 
 
 class BroadcastService:
@@ -161,6 +174,7 @@ class BroadcastService:
         max_delivery_attempts: int = 3,
         mini_app_url: str | None = None,
         confirmation_delivery: Callable[[str, int], Awaitable[str | None]] | None = None,
+        rate_limiter: AsyncRateLimiter | None = None,
     ) -> None:
         self.repository = repository
         self.confirmation_delivery = confirmation_delivery
@@ -171,7 +185,7 @@ class BroadcastService:
         self.concurrency = concurrency
         self.max_delivery_attempts = max_delivery_attempts
         self.mini_app_url = mini_app_url
-        self.rate_limiter = AsyncRateLimiter(rate_limit)
+        self.rate_limiter = rate_limiter or AsyncRateLimiter(rate_limit)
         self._running_broadcasts: set[str] = set()
 
     def to_utc(self, value: datetime) -> datetime:
@@ -280,19 +294,68 @@ class BroadcastService:
             job_id: run_at.astimezone(self.timezone) for job_id, run_at in jobs.items()
         }
 
-    async def execute(self, broadcast_id: str) -> None:
+    async def _release_interrupted_job(self, broadcast_id: str) -> None:
+        release = getattr(self.repository, "release_scheduled_job", None)
+        if not callable(release):
+            return
+        try:
+            await asyncio.wait_for(release(broadcast_id), timeout=3.0)
+        except Exception as error:
+            error_type, location = error_fields(error)
+            log.warning(
+                "event=broadcast stage=release_job outcome=failure "
+                "error_type=%s error_location=%s",
+                error_type,
+                location,
+            )
+
+    async def _requeue_delivery(
+        self,
+        broadcast_id: str,
+        user_id: int,
+        *,
+        error: str | None,
+    ) -> None:
+        requeue = getattr(self.repository, "requeue_delivery", None)
+        if callable(requeue):
+            await requeue(broadcast_id, user_id, error=error)
+            return
+        if error is not None:
+            await self.repository.mark_failed(broadcast_id, user_id, error)
+
+    async def execute(
+        self,
+        broadcast_id: str,
+        *,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
         if broadcast_id in self._running_broadcasts:
             raise BroadcastAlreadyRunningError(
                 f"Broadcast {broadcast_id} is already running"
             )
         self._running_broadcasts.add(broadcast_id)
         try:
-            await self._execute(broadcast_id)
+            await self._execute(broadcast_id, stop_event=stop_event)
         finally:
             self._running_broadcasts.remove(broadcast_id)
 
-    async def _execute(self, broadcast_id: str) -> None:
+    async def _execute(
+        self,
+        broadcast_id: str,
+        *,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
         started_at = monotonic()
+        if stop_event is not None and stop_event.is_set():
+            await self._release_interrupted_job(broadcast_id)
+            log.info(
+                "event=broadcast stage=drain outcome=interrupted_before_start "
+                "duration_ms=%s",
+                max(0, round((monotonic() - started_at) * 1000)),
+            )
+            raise BroadcastInterruptedError(
+                f"Broadcast {broadcast_id} interrupted for graceful shutdown"
+            )
         broadcast = await self.repository.get(broadcast_id)
         if broadcast is None:
             raise ValueError("Broadcast not found")
@@ -340,6 +403,17 @@ class BroadcastService:
         )
 
         while True:
+            if stop_event is not None and stop_event.is_set():
+                await self._release_interrupted_job(broadcast_id)
+                log.info(
+                    "event=broadcast stage=drain outcome=interrupted "
+                    "audience=%s duration_ms=%s",
+                    audience,
+                    max(0, round((monotonic() - started_at) * 1000)),
+                )
+                raise BroadcastInterruptedError(
+                    f"Broadcast {broadcast_id} interrupted for graceful shutdown"
+                )
             deliveries = await self.repository.claim_deliveries(
                 broadcast_id,
                 limit=max(self.concurrency * 2, self.concurrency),
@@ -356,20 +430,25 @@ class BroadcastService:
                 ).lower(),
             )
             semaphore = asyncio.Semaphore(self.concurrency)
-            batch_results = await asyncio.gather(
-                *(
-                    self._deliver(
-                        broadcast_id,
-                        delivery,
-                        outgoing_message,
-                        broadcast.disable_notification,
-                        reply_markup,
-                        semaphore,
-                    )
-                    for delivery in deliveries
-                ),
-                return_exceptions=True,
-            )
+            try:
+                batch_results = await asyncio.gather(
+                    *(
+                        self._deliver(
+                            broadcast_id,
+                            delivery,
+                            outgoing_message,
+                            broadcast.disable_notification,
+                            reply_markup,
+                            semaphore,
+                            stop_event=stop_event,
+                        )
+                        for delivery in deliveries
+                    ),
+                    return_exceptions=True,
+                )
+            except asyncio.CancelledError:
+                await self._release_interrupted_job(broadcast_id)
+                raise
             cancelled_error: asyncio.CancelledError | None = None
             for delivery, item_result in zip(deliveries, batch_results, strict=True):
                 if isinstance(item_result, asyncio.CancelledError):
@@ -399,6 +478,7 @@ class BroadcastService:
                                 type(mark_error).__name__,
                             )
             if cancelled_error is not None:
+                await self._release_interrupted_job(broadcast_id)
                 raise cancelled_error
 
         sent_count, failed_count = await self.repository.finish(
@@ -457,6 +537,8 @@ class BroadcastService:
         disable_notification: bool,
         reply_markup: InlineKeyboardMarkup | None,
         semaphore: asyncio.Semaphore,
+        *,
+        stop_event: asyncio.Event | None = None,
     ) -> None:
         with correlation_scope("delivery"):
             await self._deliver_attempt(
@@ -466,6 +548,7 @@ class BroadcastService:
                 disable_notification,
                 reply_markup,
                 semaphore,
+                stop_event=stop_event,
             )
 
     async def _deliver_attempt(
@@ -476,11 +559,21 @@ class BroadcastService:
         disable_notification: bool,
         reply_markup: InlineKeyboardMarkup | None,
         semaphore: asyncio.Semaphore,
+        *,
+        stop_event: asyncio.Event | None = None,
     ) -> None:
         async with semaphore:
             started_at = monotonic()
+            send_started = False
             try:
-                await self.rate_limiter.wait()
+                proceed = await self.rate_limiter.wait(stop_event=stop_event)
+                if not proceed:
+                    await self._requeue_delivery(
+                        broadcast_id,
+                        delivery.user_id,
+                        error=None,
+                    )
+                    return
                 manual_confirmation = broadcast_id.startswith(CONFIRMATION_PREFIX)
                 reminder = DAY_REMINDER_ID.fullmatch(broadcast_id)
                 if manual_confirmation or reminder:
@@ -513,11 +606,46 @@ class BroadcastService:
                             message += "\n\nВы капитан команды. Отказ отменит регистрацию всей команды."
                         elif kind == "member":
                             message += "\n\nОтказ отменит только ваше участие в команде."
+                send_started = True
                 await self.bot.send_message(
                     delivery.user_id,
                     message,
                     disable_notification=disable_notification,
                     reply_markup=reply_markup,
+                )
+            except asyncio.CancelledError:
+                if not send_started:
+                    try:
+                        await asyncio.wait_for(
+                            self._requeue_delivery(
+                                broadcast_id,
+                                delivery.user_id,
+                                error=None,
+                            ),
+                            timeout=2.0,
+                        )
+                    except Exception:
+                        pass
+                raise
+            except TelegramRetryAfter as error:
+                retry_after = max(0.0, float(error.retry_after))
+                error_type, location = error_fields(error)
+                log.warning(
+                    "event=broadcast_delivery outcome=rate_limited attempt=%s "
+                    "max_attempts=%s retry_after_s=%s duration_ms=%s "
+                    "error_type=%s error_location=%s",
+                    delivery.attempts,
+                    self.max_delivery_attempts,
+                    retry_after,
+                    max(0, round((monotonic() - started_at) * 1000)),
+                    error_type,
+                    location,
+                )
+                await self.rate_limiter.pause(retry_after)
+                await self._requeue_delivery(
+                    broadcast_id,
+                    delivery.user_id,
+                    error=error_type,
                 )
             except Exception as error:
                 error_type, location = error_fields(error)
@@ -546,9 +674,7 @@ class BroadcastService:
                     delivery.user_id,
                     category,
                 )
-                if isinstance(error, TelegramRetryAfter):
-                    await self.rate_limiter.pause(error.retry_after)
-                elif outcome == "retry":
+                if outcome == "retry":
                     await asyncio.sleep(min(8, 2 ** max(0, delivery.attempts - 1)))
             else:
                 # A persistence failure must not be treated as a Telegram send failure.

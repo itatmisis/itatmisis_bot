@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import type { OnboardingAdminDashboard, OnboardingParticipant } from "../types";
 import { confirmAction } from "../telegram";
 import { EmptyState, Icon, LoadingState, SectionHeading, StatusPill } from "../ui";

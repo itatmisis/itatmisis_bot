@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { adminApi as api } from "./admin/api";
 import type { CheckinSchedule, Occurrence, ScheduledCheckin } from "./types";
 
 type Props = {

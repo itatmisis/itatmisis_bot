@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { saveBlob } from "../downloads";
 import type { AdminUserSummary, AttributionCatalog, Campaign, EventSummary, RoleReviewStatus, Series } from "../types";
 import { EmptyState, formatDateTime, Icon, LoadingState, SectionHeading } from "../ui";

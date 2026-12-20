@@ -1,10 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError } from "./api";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { adminApi as api, ApiError } from "./admin/api";
+import { appQueryClient } from "./queryClient";
 import type { Campaign, EventSummary, Series, User } from "./types";
 import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
 import { acquireTelegramBackButton, telegram } from "./telegram";
 import { Icon, LoadingState, type IconName } from "./ui";
 import { userCan } from "./admin/shared";
+import "./admin/admin.css";
 
 const ConsultantView = lazy(() =>
   import("./ConsultantView").then((module) => ({ default: module.ConsultantView })),
@@ -159,15 +162,19 @@ const adminSectionMeta: Record<
 };
 
 export function AdminView({ user }: { user: User }) {
-  return user.roles.some(({ role }) => role === "external_consultant")
-    ? (
-      <ChunkErrorBoundary section="consultant" title="Не удалось загрузить кабинет">
-        <Suspense fallback={<LoadingState label="Загружаем кабинет…" />}>
-          <ConsultantView />
-        </Suspense>
-      </ChunkErrorBoundary>
-    )
-    : <CommunityAdminView user={user} />;
+  return (
+    <QueryClientProvider client={appQueryClient}>
+      {user.roles.some(({ role }) => role === "external_consultant")
+        ? (
+          <ChunkErrorBoundary section="consultant" title="Не удалось загрузить кабинет">
+            <Suspense fallback={<LoadingState label="Загружаем кабинет…" />}>
+              <ConsultantView />
+            </Suspense>
+          </ChunkErrorBoundary>
+        )
+        : <CommunityAdminView user={user} />}
+    </QueryClientProvider>
+  );
 }
 
 function CommunityAdminView({ user }: { user: User }) {

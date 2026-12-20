@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { AttendanceExportButtons } from "../AttendanceExportButtons";
 import type { AttributionCatalog, BroadcastPreview, EventDetails, EventSummary, KnowledgeSection, Series } from "../types";
 import { EmptyState, formatDateTime, Icon, LoadingState, SectionHeading, StatusPill, statusLabels, statusTone } from "../ui";

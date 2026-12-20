@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import type { UserLookup, AchievementAward, AchievementDefinition, AchievementLevel } from "../types";
 import { EmptyState, formatDateTime, Icon, SectionHeading } from "../ui";
 import { ImageUploadField, TelegramUserPicker, countRu, slugify } from "./shared";

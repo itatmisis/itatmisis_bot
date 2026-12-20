@@ -443,11 +443,36 @@ async def authorize_export(service, user, export_id):
         raise CreditError("Выгрузка не найдена", 404)
     if job["format"] == "docx" and access["role"] != "administrator":
         raise CreditError("Нет доступа к распоряжению", 403)
-    for frozen in job["snapshot"]["records"]:
-        record = await service.record(UUID(frozen["id"]))
-        await service.authorize(
-            user, record, staff=True, download=job["format"] == "zip"
+    record_ids = list(
+        dict.fromkeys(
+            UUID(str(frozen["id"])) for frozen in job["snapshot"]["records"]
         )
+    )
+    if record_ids:
+        rows = await service.pool.fetch(
+            """SELECT r.id, r.student_id, r.status, s.user_id, s.name,
+                      s.educational_group, s.department
+            FROM ac_records r
+            JOIN ac_students s ON s.id = r.student_id
+            WHERE r.id = ANY($1::uuid[])""",
+            record_ids,
+        )
+        records_by_id = {str(row["id"]): dict(row) for row in rows}
+        download = job["format"] == "zip"
+        for record_id in record_ids:
+            record = records_by_id.get(str(record_id))
+            if record is None:
+                raise CreditError("Запись не найдена", 404)
+            if not service.in_scope(access, record) or record["status"] == "draft":
+                raise CreditError("Запись не найдена", 404)
+            if (
+                access["role"] == "reader"
+                and not access.get("all_submissions", False)
+                and record["status"] not in ("approved", "finalized")
+            ):
+                raise CreditError("Запись не найдена", 404)
+            if download and access["role"] == "reader" and not access["can_download"]:
+                raise CreditError("Нет доступа к материалам", 403)
     return job
 
 

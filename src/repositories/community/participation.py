@@ -166,7 +166,7 @@ class PostgresParticipationRepository:
 
     @staticmethod
     async def _save_application(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         event_id: int,
         user_id: int,
@@ -225,25 +225,50 @@ class PostgresParticipationRepository:
     ) -> Application | None:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
-                row = await connection.fetchrow(
+                # Strict global lock order: events -> event_teams -> event_applications.
+                event_id = await connection.fetchval(
                     """
-                    SELECT application.*, event.application_form
-                    FROM event_applications AS application
-                    JOIN events AS event ON event.id = application.event_id
-                    WHERE application.id = $1
-                      AND application.user_id = $2
-                      AND event.status = 'published'
-                      AND NOT event.hidden_from_public
-                    FOR UPDATE OF application, event
+                    SELECT event_id
+                    FROM event_applications
+                    WHERE id = $1
+                      AND user_id = $2
                     """,
                     application_id,
                     user_id,
+                )
+                if event_id is None:
+                    return None
+                event = await connection.fetchrow(
+                    """
+                    SELECT id, application_form
+                    FROM events
+                    WHERE id = $1
+                      AND status = 'published'
+                      AND NOT hidden_from_public
+                    FOR UPDATE
+                    """,
+                    event_id,
+                )
+                if event is None:
+                    return None
+                row = await connection.fetchrow(
+                    """
+                    SELECT *
+                    FROM event_applications
+                    WHERE id = $1
+                      AND user_id = $2
+                      AND event_id = $3
+                    FOR UPDATE
+                    """,
+                    application_id,
+                    user_id,
+                    event_id,
                 )
                 if row is None:
                     return None
                 if row["status"] not in {"submitted", "approved", "waitlisted"}:
                     raise ParticipationError("Эту заявку уже нельзя изменить")
-                form = self._application_form(row["application_form"])
+                form = self._application_form(event["application_form"])
                 normalized_answers = validate_application_answers(
                     form,
                     answers,
@@ -267,11 +292,12 @@ class PostgresParticipationRepository:
                         ensure_ascii=False,
                     ),
                 )
+        assert updated is not None
         return _application(updated)
 
     async def _lock_event(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         event_id: int,
     ) -> asyncpg.Record:
         event = await connection.fetchrow(
@@ -290,7 +316,7 @@ class PostgresParticipationRepository:
 
     @staticmethod
     async def _ensure_can_apply(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         event_id: int,
         user_id: int,
@@ -331,7 +357,7 @@ class PostgresParticipationRepository:
 
     @staticmethod
     async def _team_names(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         event_id: int,
     ) -> set[str]:
         rows = await connection.fetch(
@@ -346,7 +372,7 @@ class PostgresParticipationRepository:
 
     async def _initial_status(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         event: asyncpg.Record,
         *,
         requested_places: int,
@@ -363,7 +389,7 @@ class PostgresParticipationRepository:
 
     async def _used_capacity(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         event: asyncpg.Record,
         *,
         exclude_application_id: int | None = None,
@@ -396,11 +422,47 @@ class PostgresParticipationRepository:
         self, *, application_id: int, user_id: int
     ) -> tuple[int, list[int]] | None:
         async with self.pool.acquire() as connection, connection.transaction():
-            return await self.withdraw_in_transaction(connection, application_id=application_id, user_id=user_id)
+            # Strict global lock order: events -> event_teams -> event_applications.
+            ref = await connection.fetchrow(
+                """
+                SELECT event_id, team_id
+                FROM event_applications
+                WHERE id = $1 AND user_id = $2
+                """,
+                application_id,
+                user_id,
+            )
+            if ref is None:
+                return None
+            await connection.fetchval(
+                "SELECT id FROM events WHERE id = $1 FOR UPDATE",
+                ref["event_id"],
+            )
+            team_id = await connection.fetchval(
+                """
+                SELECT team_id
+                FROM event_applications
+                WHERE id = $1 AND user_id = $2 AND event_id = $3
+                """,
+                application_id,
+                user_id,
+                ref["event_id"],
+            )
+            if team_id is not None:
+                await connection.fetchval(
+                    "SELECT id FROM event_teams WHERE id = $1 FOR UPDATE",
+                    team_id,
+                )
+            return await self.withdraw_in_transaction(
+                connection, application_id=application_id, user_id=user_id
+            )
 
     @staticmethod
     async def withdraw_in_transaction(
-        connection: asyncpg.Connection, *, application_id: int, user_id: int,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        *,
+        application_id: int,
+        user_id: int,
         declined_by_participant: bool = False,
     ) -> tuple[int, list[int]] | None:
         application = await connection.fetchrow(
@@ -511,19 +573,47 @@ class PostgresParticipationRepository:
     ) -> Application | None:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
+                # Strict global lock order: events -> event_teams -> event_applications.
+                ref = await connection.fetchrow(
+                    """
+                    SELECT event_id, status
+                    FROM event_applications
+                    WHERE id = $1
+                    """,
+                    application_id,
+                )
+                if ref is None:
+                    return None
+                if ref["status"] == "withdrawn":
+                    raise ParticipationError("Участник отозвал заявку")
+                event = await self._lock_event(connection, ref["event_id"])
+                team_id = await connection.fetchval(
+                    """
+                    SELECT team_id
+                    FROM event_applications
+                    WHERE id = $1 AND event_id = $2
+                    """,
+                    application_id,
+                    ref["event_id"],
+                )
+                if team_id is not None:
+                    await connection.fetchval(
+                        "SELECT id FROM event_teams WHERE id = $1 FOR UPDATE",
+                        team_id,
+                    )
                 application = await connection.fetchrow(
                     """
                     SELECT * FROM event_applications
-                    WHERE id = $1
+                    WHERE id = $1 AND event_id = $2
                     FOR UPDATE
                     """,
                     application_id,
+                    ref["event_id"],
                 )
                 if application is None:
                     return None
                 if application["status"] == "withdrawn":
                     raise ParticipationError("Участник отозвал заявку")
-                event = await self._lock_event(connection, application["event_id"])
                 review_message = ""
                 if status == "rejected":
                     review_message = (
@@ -569,6 +659,7 @@ class PostgresParticipationRepository:
                     reviewed_by,
                     review_message,
                 )
+                assert row is not None
                 if row["team_id"] is not None:
                     team_status = {
                         "approved": "approved",
@@ -591,15 +682,27 @@ class PostgresParticipationRepository:
     ) -> Team | None:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
-                team = await connection.fetchrow(
-                    "SELECT * FROM event_teams WHERE id = $1 FOR UPDATE",
+                # Strict global lock order: events -> event_teams -> event_applications.
+                event_id = await connection.fetchval(
+                    "SELECT event_id FROM event_teams WHERE id = $1",
                     team_id,
+                )
+                if event_id is None:
+                    return None
+                event = await self._lock_event(connection, event_id)
+                team = await connection.fetchrow(
+                    """
+                    SELECT * FROM event_teams
+                    WHERE id = $1 AND event_id = $2
+                    FOR UPDATE
+                    """,
+                    team_id,
+                    event_id,
                 )
                 if team is None:
                     return None
                 if team["status"] == "withdrawn":
                     raise ParticipationError("Командная заявка отозвана")
-                event = await self._lock_event(connection, team["event_id"])
                 already_member = await connection.fetchval(
                     """
                     SELECT EXISTS(
@@ -667,22 +770,32 @@ class PostgresParticipationRepository:
 
     async def list_event_teams(self, *, event_id: int) -> list[Team]:
         rows = await self.pool.fetch(
-            "SELECT * FROM event_teams WHERE event_id = $1 ORDER BY created_at",
+            """
+            SELECT
+                team.*,
+                COALESCE(
+                    array_agg(member.user_id ORDER BY member.joined_at)
+                        FILTER (WHERE member.user_id IS NOT NULL),
+                    ARRAY[]::bigint[]
+                ) AS member_user_ids
+            FROM event_teams AS team
+            LEFT JOIN event_team_members AS member
+              ON member.team_id = team.id
+            WHERE team.event_id = $1
+            GROUP BY team.id
+            ORDER BY team.created_at
+            """,
             event_id,
         )
-        result: list[Team] = []
-        for row in rows:
-            members = await self.pool.fetch(
-                "SELECT user_id FROM event_team_members WHERE team_id = $1 ORDER BY joined_at",
-                row["id"],
-            )
-            result.append(
-                Team(
+        return [
+            Team(
+                **{
                     **dict(row),
-                    member_user_ids=[member["user_id"] for member in members],
-                )
+                    "member_user_ids": list(row["member_user_ids"] or []),
+                }
             )
-        return result
+            for row in rows
+        ]
 
     async def organizer_create_team(
         self,
@@ -715,6 +828,7 @@ class PostgresParticipationRepository:
                         captain_user_id,
                         team_status,
                     )
+                    assert team is not None
                     await connection.execute(
                         """
                         INSERT INTO event_team_members (team_id, user_id)
@@ -741,6 +855,7 @@ class PostgresParticipationRepository:
                         team["id"],
                         application_status,
                     )
+                    assert application is not None
                 except asyncpg.UniqueViolationError as error:
                     raise ParticipationError("team already exists") from error
         return (

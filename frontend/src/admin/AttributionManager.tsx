@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import type { AttributionCatalog, EventSummary } from "../types";
 import { EmptyState, SectionHeading } from "../ui";
 import { AttributionFields, countRu, slugify } from "./shared";

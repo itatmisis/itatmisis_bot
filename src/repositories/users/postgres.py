@@ -99,7 +99,9 @@ class UserRepositoryPostgres(UserRepositoryBase):
             )
 
     async def _get_user_admin_rights(
-        self, connection: asyncpg.Connection, tg_id: int
+        self,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        tg_id: int,
     ) -> AdminRights:
         rows = await connection.fetch(
             """

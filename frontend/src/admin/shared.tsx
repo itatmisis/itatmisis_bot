@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { roleAppliesToEvent } from "../eventPermissions";
 import type { AttributionCatalog, EventSummary, QrChallenge, User, UserLookup } from "../types";
 import { telegram } from "../telegram";

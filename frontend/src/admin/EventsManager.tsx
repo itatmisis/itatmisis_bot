@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { compareAdminEvents, isCurrentEvent, type EventSortOrder } from "../eventSchedule";
 import { EventPlansDialog } from "../EventPlansDialog";
 import type { AttributionCatalog, BroadcastPreview, Campaign, EventSummary, Series } from "../types";

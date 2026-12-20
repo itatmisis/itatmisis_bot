@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import type { CoworkingAdminState } from "../types";
 import { formatDateTime, Icon, LoadingState, SectionHeading, StatusPill } from "../ui";
 

@@ -3,13 +3,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
 import secrets
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
+from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
 from bot.settings import Settings
@@ -30,6 +32,11 @@ from web.routes.admin_events import load_admin_event
 
 router = APIRouter(prefix="/api/v1", tags=["attendance-exports"])
 EXPORT_TTL_SECONDS = 300
+log = logging.getLogger("uvicorn.error")
+
+
+def _export_redis(request: Request) -> Any:
+    return getattr(request.app.state, "export_redis", None) or request.app.state.redis
 
 
 class AttendanceExportRequest(BaseModel):
@@ -105,11 +112,21 @@ async def prepare_attendance_export(
             attendance_export, records, file_format=payload.file_format, filename=filename,
         )
     token = secrets.token_urlsafe(32)
-    await request.app.state.redis.set(export_key(token), json.dumps({
-        "user_id": user.id, "selection": payload.model_dump(),
-        "content": base64.b64encode(document.body).decode("ascii"),
-        "headers": dict(document.headers),
-    }), ex=EXPORT_TTL_SECONDS)
+    try:
+        await _export_redis(request).set(export_key(token), json.dumps({
+            "user_id": user.id, "selection": payload.model_dump(),
+            "content": base64.b64encode(document.body).decode("ascii"),
+            "headers": dict(document.headers),
+        }), ex=EXPORT_TTL_SECONDS)
+    except (RedisError, TimeoutError) as error:
+        log.warning(
+            "attendance_export_storage outcome=error stage=write error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Временное хранилище выгрузок недоступно. Повторите попытку позже.",
+        ) from error
     # Use the configured public Mini App origin, never the incoming Host header
     # or the session bearer token. Telegram's downloader does not send auth headers.
     public = urlsplit(settings.mini_app_url)
@@ -131,7 +148,17 @@ async def download_attendance_export(
 ) -> Response:
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         raise HTTPException(status_code=404, detail="Файл не найден")
-    cached = await request.app.state.redis.get(export_key(token))
+    try:
+        cached = await _export_redis(request).get(export_key(token))
+    except (RedisError, TimeoutError) as error:
+        log.warning(
+            "attendance_export_storage outcome=error stage=read error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Временное хранилище выгрузок недоступно. Повторите попытку позже.",
+        ) from error
     if cached is None:
         raise HTTPException(status_code=410, detail="Срок ссылки истёк. Скачайте посещаемость ещё раз.")
     document = json.loads(cached)

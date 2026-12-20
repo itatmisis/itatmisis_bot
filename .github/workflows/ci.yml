@@ -56,7 +56,7 @@ jobs:
         env:
           PYTHONPATH: src
         run: >-
-          python -m mypy --ignore-missing-imports --check-untyped-defs
+          python -m mypy --check-untyped-defs
           src
       - name: Apply migrations and verify idempotency
         env:

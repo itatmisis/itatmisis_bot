@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { ApplicationFormBuilder } from "../ApplicationFormBuilder";
 import { localValue } from "./helpers";
 import type { ApplicationFormField, AttributionCatalog, Campaign, EventSummary, Series } from "../types";

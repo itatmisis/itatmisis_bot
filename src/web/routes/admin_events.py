@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from community.access import (
     ResourceScope,
@@ -314,7 +315,14 @@ async def event_plans_csv(
     query: Annotated[str | None, Query(max_length=200)] = None,
 ) -> Response:
     event, plans = await load_event_plans(event_id, user, event_service)
-    return event_plans_export(event, plans, file_format="csv", occurrence_id=occurrence_id, query=query)
+    return await run_in_threadpool(
+        event_plans_export,
+        event,
+        plans,
+        file_format="csv",
+        occurrence_id=occurrence_id,
+        query=query,
+    )
 
 
 @router.get("/{event_id}/plans.xlsx", response_class=Response)
@@ -326,7 +334,14 @@ async def event_plans_xlsx(
     query: Annotated[str | None, Query(max_length=200)] = None,
 ) -> Response:
     event, plans = await load_event_plans(event_id, user, event_service)
-    return event_plans_export(event, plans, file_format="xlsx", occurrence_id=occurrence_id, query=query)
+    return await run_in_threadpool(
+        event_plans_export,
+        event,
+        plans,
+        file_format="xlsx",
+        occurrence_id=occurrence_id,
+        query=query,
+    )
 
 
 @router.get("/{event_id}/report.xlsx", response_class=Response)
@@ -367,7 +382,8 @@ async def event_report_xlsx(
         feedback_task,
         attendance_service.repository.list_attendance_for_export(scope="event", resource_id=event_id),
     )
-    return event_report_export(
+    return await run_in_threadpool(
+        event_report_export,
         event,
         applications,
         teams,

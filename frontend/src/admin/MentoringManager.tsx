@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { formatMentorshipDateTime, mentorshipRequestDetails, mentorshipStageLabels } from "../mentorshipAdmin";
 import { savePreparedDownload, type PreparedDownload } from "../downloads";
 import type { Mentor, MentorSummary, AdminMentorshipRequest, MentorshipProgramSettings, MentorshipRequest, UserLookup } from "../types";

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import type { PrivacyRequest, UserFeedback } from "../types";
 import { FeedbackRatings } from "./FeedbackRatings";
 import { EmptyState, formatDateTime, Icon, SectionHeading, StatusPill, statusLabels } from "../ui";

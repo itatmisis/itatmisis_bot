@@ -72,3 +72,49 @@ test("appeal occurrence options deduplicate across attended, planned, and catalo
   assert.equal(options[2].title, "Backend Go: Занятие 3");
   assert.equal(options[2].source, "attended");
 });
+
+test("appeal occurrence options include past missed occurrences and preserve source priority (#23)", () => {
+  const options = buildAppealOccurrenceOptions({
+    attended: [
+      {
+        title: "Занятие 3",
+        series_title: "Backend Go",
+        next_occurrence: { id: 101, starts_at: "2026-12-10T18:00:00+03:00", attended: true },
+      },
+    ],
+    past: [
+      {
+        title: "Занятие 3",
+        series_title: "Backend Go",
+        next_occurrence: { id: 101, starts_at: "2026-12-10T18:00:00+03:00", attended: false },
+      },
+      {
+        title: "Занятие 2",
+        series_title: "Backend Go",
+        next_occurrence: { id: 99, starts_at: "2026-12-03T18:00:00+03:00", attended: false },
+      },
+      {
+        title: "Открытая лекция по ML",
+        next_occurrence: { id: 150, starts_at: "2026-12-12T19:00:00+03:00", attended: false },
+      },
+    ],
+    planned: [
+      {
+        title: "Открытая лекция по ML",
+        next_occurrence: { id: 150, starts_at: "2026-12-12T19:00:00+03:00" },
+      },
+      {
+        title: "Будущий митап",
+        next_occurrence: { id: 210, starts_at: "2026-12-22T18:00:00+03:00" },
+      },
+    ],
+  });
+
+  assert.deepEqual(options.map((o) => o.id), [210, 150, 101, 99]);
+  assert.equal(options[0].source, "planned");
+  assert.equal(options[1].source, "past");
+  assert.equal(options[1].title, "Открытая лекция по ML");
+  assert.equal(options[2].source, "attended");
+  assert.equal(options[3].source, "past");
+  assert.equal(options[3].title, "Backend Go: Занятие 2");
+});

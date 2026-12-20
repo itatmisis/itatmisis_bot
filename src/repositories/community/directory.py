@@ -253,7 +253,7 @@ class PostgresDirectoryRepository:
                        definition.has_levels,
                        COALESCE(level.image_url, definition.image_url) AS image_url,
                        award.current_level AS level,
-                       level.label AS level_label,
+                       COALESCE(level.label, '') AS level_label,
                        award.reason,
                        award.awarded_at::text
                 FROM achievement_awards AS award

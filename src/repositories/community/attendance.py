@@ -564,7 +564,7 @@ class PostgresAttendanceRepository:
 
     async def _insert_attendance(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         occurrence_id: int,
         user_id: int,
@@ -1039,6 +1039,7 @@ class PostgresAttendanceRepository:
                     created_by,
                     now,
                 )
+        assert row is not None
         return PointsEntry(**dict(row))
 
     async def get_points(
@@ -1082,6 +1083,7 @@ class PostgresAttendanceRepository:
             user_id,
             campaign_id,
         )
+        assert summary is not None
         entries = [PointsEntry(**dict(row)) for row in rows]
         return PointsAccount(
             balance=summary["balance"],

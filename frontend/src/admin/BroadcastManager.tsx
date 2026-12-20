@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api } from "../api";
+import { adminApi as api } from "./api";
 import { queryKeys } from "../queryClient";
 import type { BroadcastPreview } from "../types";
 import {

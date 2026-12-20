@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { api } from "./api";
+import { adminApi as api } from "./admin/api";
 import type { ConsultantDashboard } from "./types";
 import { LoadingState, SectionHeading } from "./ui";
 

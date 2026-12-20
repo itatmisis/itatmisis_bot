@@ -77,7 +77,7 @@ from bot.handlers import registration_confirmation
 from repositories.community.registration_confirmations import PostgresRegistrationConfirmations
 from controllers.coworking import CoworkingController
 from services.audit import AdminAuditService
-from services.broadcasts import BroadcastService
+from services.broadcasts import AsyncRateLimiter, BroadcastService
 from services.coworking import CoworkingService
 from services.profile import ProfileService
 from services.photo_checkin import PhotoCheckinService
@@ -164,6 +164,7 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         i18n = I18n(path="translations", default_locale="ru", domain="messages")
 
         audit_service = AdminAuditService(audit_repo)
+        telegram_rate_limiter = AsyncRateLimiter(settings.broadcast_rate_limit)
         broadcast_service = BroadcastService(
             broadcast_repo,
             user_repo,
@@ -175,6 +176,7 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
             max_delivery_attempts=settings.broadcast_delivery_max_attempts,
             confirmation_delivery=registration_confirmations.delivery_kind,
             mini_app_url=settings.mini_app_url,
+            rate_limiter=telegram_rate_limiter,
         )
         storage = RedisStorage.from_url(
             settings.redis_dsn(),
@@ -242,7 +244,11 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
             ),
             community_notification_service,
         )
-        mentorship_worker = MentorshipNotificationWorker(mentorship_repo, bot)
+        mentorship_worker = MentorshipNotificationWorker(
+            mentorship_repo,
+            bot,
+            rate_limiter=telegram_rate_limiter,
+        )
         locale = Localization(i18n)
 
         dp.update.outer_middleware(BotObservabilityMiddleware())
@@ -305,7 +311,13 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         runtime_stage = "start_workers"
         credit_service = CreditService(pg_pool, settings.owner_ids())
         dp['credit_service'] = credit_service
-        credit_worker = CreditWorker(credit_service, bot, Path(settings.academic_credit_dir), settings.mini_app_url)
+        credit_worker = CreditWorker(
+            credit_service,
+            bot,
+            Path(settings.academic_credit_dir),
+            settings.mini_app_url,
+            rate_limiter=telegram_rate_limiter,
+        )
         await credit_worker.start()
         await scheduler.start()
         await mentorship_worker.start()

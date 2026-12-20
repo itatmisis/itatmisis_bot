@@ -12,7 +12,11 @@ from aiogram import Bot
 from repositories.coworking import CoworkingRepositoryBase
 from repositories.jobs import ScheduledJob, ScheduledJobRepositoryPostgres
 from repositories.users import UserRepositoryBase
-from services.broadcasts import BroadcastAlreadyRunningError, BroadcastService
+from services.broadcasts import (
+    BroadcastAlreadyRunningError,
+    BroadcastInterruptedError,
+    BroadcastService,
+)
 from utils.broadcast import send_broadcast
 from utils.worker_heartbeat import WorkerHeartbeat
 from utils.observability import (
@@ -45,6 +49,7 @@ class PersistentScheduler:
         concurrency: int = 4,
         stale_after_seconds: float = 300.0,
         lease_heartbeat_interval: float = 45.0,
+        stop_timeout: float = 15.0,
         broadcasts: BroadcastService | None = None,
     ) -> None:
         self.jobs = jobs
@@ -57,6 +62,7 @@ class PersistentScheduler:
         self.concurrency = concurrency
         self.stale_after_seconds = stale_after_seconds
         self.lease_heartbeat_interval = lease_heartbeat_interval
+        self.stop_timeout = stop_timeout
         self.broadcasts = broadcasts
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -86,21 +92,50 @@ class PersistentScheduler:
             self.stale_after_seconds,
         )
 
-    async def stop(self) -> None:
+    async def stop(self, *, timeout: float | None = None) -> None:
         started_at = time.monotonic()
+        drain_timeout = self.stop_timeout if timeout is None else timeout
+        deadline = started_at + max(0.0, drain_timeout)
         log.info(
-            "event=scheduler stage=stop outcome=starting running_tasks=%s",
+            "event=scheduler stage=stop outcome=starting running_tasks=%s timeout_s=%s",
             len(self._running_tasks),
+            drain_timeout,
         )
         self._stop_event.set()
         if self._task is not None:
-            await self._task
+            loop_timeout = max(0.1, min(5.0, deadline - time.monotonic()))
+            try:
+                await asyncio.wait_for(self._task, timeout=loop_timeout)
+            except TimeoutError:
+                log.warning(
+                    "event=scheduler stage=stop outcome=loop_cancel_timeout timeout_s=%s",
+                    loop_timeout,
+                )
+                self._task.cancel()
+                await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
         task_outcomes: list[bool] = []
         if self._running_tasks:
             tasks = tuple(self._running_tasks)
-            await asyncio.gather(*tasks, return_exceptions=True)
-            task_outcomes.extend(self._observe_task_result(task) for task in tasks)
+            remaining = max(0.0, deadline - time.monotonic())
+            done, pending = await asyncio.wait(tasks, timeout=remaining)
+            if pending:
+                log.warning(
+                    "event=scheduler stage=stop outcome=drain_timeout "
+                    "pending_tasks=%s timeout_s=%s",
+                    len(pending),
+                    drain_timeout,
+                )
+                for task in pending:
+                    task.cancel()
+                cancel_done, still_pending = await asyncio.wait(
+                    pending, timeout=3.0
+                )
+                done = done | cancel_done
+                for task in still_pending:
+                    self._running_tasks.discard(task)
+                    task_outcomes.append(False)
+            task_outcomes.extend(self._observe_task_result(task) for task in done)
         log.info(
             "event=scheduler stage=stop outcome=%s duration_ms=%s failed_tasks=%s",
             "success" if all(task_outcomes) else "partial_failure",
@@ -343,6 +378,45 @@ class PersistentScheduler:
                     location,
                 )
 
+    async def _release_job(self, job: ScheduledJob, job_kind: str) -> None:
+        try:
+            jobs_vars = getattr(self.jobs, "__dict__", {})
+            release_fn = getattr(type(self.jobs), "release", None)
+            if callable(release_fn) or callable(jobs_vars.get("release")):
+                await asyncio.wait_for(
+                    self.jobs.release(job.id),  # type: ignore[attr-defined]
+                    timeout=3.0,
+                )
+                return
+            pool = jobs_vars.get("pool")
+            if pool is None and isinstance(self.jobs, ScheduledJobRepositoryPostgres):
+                pool = self.jobs.pool
+            if pool is not None and callable(getattr(pool, "execute", None)):
+                await asyncio.wait_for(
+                    pool.execute(
+                        """
+                        UPDATE scheduled_jobs
+                        SET
+                            status = 'pending',
+                            attempts = GREATEST(attempts - 1, 0),
+                            locked_at = NULL,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = $1 AND status = 'running'
+                        """,
+                        job.id,
+                    ),
+                    timeout=3.0,
+                )
+        except Exception as error:
+            error_type, location = error_fields(error)
+            log.warning(
+                "event=scheduler_job stage=release outcome=failure job_kind=%s "
+                "error_type=%s error_location=%s",
+                job_kind,
+                error_type,
+                location,
+            )
+
     async def _execute_safely(
         self, job: ScheduledJob, *, _claimed_active: bool = False
     ) -> None:
@@ -389,6 +463,26 @@ class PersistentScheduler:
                         max(0, round((time.monotonic() - started_at) * 1000)),
                     )
                     return
+                except BroadcastInterruptedError:
+                    await self._release_job(job, job_kind)
+                    log.info(
+                        "event=scheduler_job stage=finish outcome=interrupted "
+                        "job_kind=%s attempt=%s duration_ms=%s",
+                        job_kind,
+                        job.attempts,
+                        max(0, round((time.monotonic() - started_at) * 1000)),
+                    )
+                    return
+                except asyncio.CancelledError:
+                    await self._release_job(job, job_kind)
+                    log.warning(
+                        "event=scheduler_job stage=finish outcome=cancelled "
+                        "job_kind=%s attempt=%s duration_ms=%s",
+                        job_kind,
+                        job.attempts,
+                        max(0, round((time.monotonic() - started_at) * 1000)),
+                    )
+                    raise
                 except Exception as error:
                     terminal = job.attempts >= self.max_attempts
                     retry_delay = min(30.0 * (2 ** (job.attempts - 1)), 600.0)
@@ -463,7 +557,10 @@ class PersistentScheduler:
             if broadcast_id is not None:
                 if self.broadcasts is None:
                     raise RuntimeError("Broadcast service is not configured")
-                await self.broadcasts.execute(str(broadcast_id))
+                await self.broadcasts.execute(
+                    str(broadcast_id),
+                    stop_event=self._stop_event,
+                )
                 return
             await self._execute_broadcast(job.payload)
             return
