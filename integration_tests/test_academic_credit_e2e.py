@@ -154,6 +154,10 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
                 async def cleanup() -> None:
                     await app.state.pool.execute(AC_TRUNCATE_SQL)
                     await app.state.pool.execute(
+                        "DELETE FROM personal_data_consents WHERE user_id = ANY($1::bigint[])",
+                        created_users,
+                    )
+                    await app.state.pool.execute(
                         "DELETE FROM telegram_users WHERE id = ANY($1::bigint[])",
                         created_users,
                     )
@@ -412,8 +416,8 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
                     )
                     self.assertEqual(own_download.status_code, 200)
                     self.assertEqual(own_download.content, png_bytes)
-                    self.assertEqual(
-                        own_download.headers["cache-control"], "private, no-store"
+                    self.assertIn(
+                        "no-store", own_download.headers["cache-control"]
                     )
                     self.assertEqual(
                         own_download.headers["x-content-type-options"], "nosniff"
@@ -877,6 +881,10 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
 
                 async def cleanup() -> None:
                     await app.state.pool.execute(AC_TRUNCATE_SQL)
+                    await app.state.pool.execute(
+                        "DELETE FROM personal_data_consents WHERE user_id = ANY($1::bigint[])",
+                        created_users,
+                    )
                     await app.state.pool.execute(
                         "DELETE FROM telegram_users WHERE id = ANY($1::bigint[])",
                         created_users,

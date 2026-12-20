@@ -89,6 +89,10 @@ class Privacy152FzE2EIntegrationTests(unittest.TestCase):
                     str(subject_id),
                 )
                 await app.state.pool.execute(
+                    "DELETE FROM personal_data_consents WHERE user_id = ANY($1::bigint[])",
+                    created_users,
+                )
+                await app.state.pool.execute(
                     "DELETE FROM telegram_users WHERE id = ANY($1::bigint[])",
                     created_users,
                 )

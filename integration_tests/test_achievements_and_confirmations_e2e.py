@@ -103,6 +103,7 @@ class AchievementsAndConfirmationsE2EIntegrationTests(unittest.TestCase):
         self.assertEqual(catalog.status_code, 200, catalog.text)
         unit_id = catalog.json()["units"][0]["id"]
         activity_type_id = catalog.json()["activity_types"][0]["id"]
+        semester_id = catalog.json()["semesters"][0]["id"]
         created = client.post(
             "/api/v1/admin/events",
             headers=owner_headers,
@@ -110,6 +111,7 @@ class AchievementsAndConfirmationsE2EIntegrationTests(unittest.TestCase):
                 "community_id": 1,
                 "activity_origin": "own",
                 "activity_type_id": activity_type_id,
+                "semester_id": semester_id,
                 "lead_club_id": unit_id,
                 "slug": f"confirm-event-{suffix}",
                 "title": f"Confirmation Event {suffix}",
@@ -166,6 +168,10 @@ class AchievementsAndConfirmationsE2EIntegrationTests(unittest.TestCase):
                     )
                 await app.state.pool.execute(
                     "DELETE FROM admin_audit_log WHERE actor_id = ANY($1::bigint[])",
+                    created_users,
+                )
+                await app.state.pool.execute(
+                    "DELETE FROM personal_data_consents WHERE user_id = ANY($1::bigint[])",
                     created_users,
                 )
                 await app.state.pool.execute(
@@ -466,6 +472,10 @@ class AchievementsAndConfirmationsE2EIntegrationTests(unittest.TestCase):
                     )
                 await app.state.pool.execute(
                     "DELETE FROM admin_audit_log WHERE actor_id = ANY($1::bigint[])",
+                    created_users,
+                )
+                await app.state.pool.execute(
+                    "DELETE FROM personal_data_consents WHERE user_id = ANY($1::bigint[])",
                     created_users,
                 )
                 await app.state.pool.execute(
