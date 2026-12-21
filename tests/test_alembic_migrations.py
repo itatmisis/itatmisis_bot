@@ -15,7 +15,8 @@ from scripts import migrate
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-HEAD_REVISION = "0065_session_analytics_indexes"
+INDEX_REVISION = "0065_session_analytics_indexes"
+HEAD_REVISION = "0066_kb_word_safe_previews"
 
 
 def _load_baseline_module():
@@ -28,13 +29,13 @@ def _load_baseline_module():
 
 
 class AlembicMigrationUnitTests(unittest.TestCase):
-    def test_alembic_script_directory_has_single_head_at_0065(self) -> None:
+    def test_alembic_script_directory_has_single_head_at_0066(self) -> None:
         cfg = migrate.build_alembic_config()
         script = ScriptDirectory.from_config(cfg)
         heads = script.get_heads()
         self.assertEqual(heads, [HEAD_REVISION])
         revisions = [r.revision for r in script.walk_revisions()]
-        self.assertEqual(revisions, [HEAD_REVISION, migrate.BASELINE_REVISION])
+        self.assertEqual(revisions, [HEAD_REVISION, INDEX_REVISION, migrate.BASELINE_REVISION])
 
     def test_baseline_discovers_all_64_legacy_sql_migrations(self) -> None:
         baseline = _load_baseline_module()
@@ -87,12 +88,13 @@ class AlembicMigrationUnitTests(unittest.TestCase):
         cfg = migrate.build_alembic_config()
         self.assertEqual(
             migrate._pending_revisions(cfg, set()),
-            [migrate.BASELINE_REVISION, HEAD_REVISION],
+            [migrate.BASELINE_REVISION, INDEX_REVISION, HEAD_REVISION],
         )
         self.assertEqual(
             migrate._pending_revisions(cfg, {migrate.BASELINE_REVISION}),
-            [HEAD_REVISION],
+            [INDEX_REVISION, HEAD_REVISION],
         )
+        self.assertEqual(migrate._pending_revisions(cfg, {INDEX_REVISION}), [HEAD_REVISION])
         self.assertEqual(migrate._pending_revisions(cfg, {HEAD_REVISION}), [])
 
     def test_pending_revisions_warns_cleanly_on_unknown_future_revision(self) -> None:

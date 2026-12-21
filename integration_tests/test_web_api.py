@@ -459,6 +459,150 @@ class WebApiIntegrationTests(unittest.TestCase):
             self.assertEqual(admin_article.status_code, 200, admin_article.text)
             self.assertGreater(len(admin_article.json()["body"]), 2_000)
 
+    def test_knowledge_catalog_skips_empty_sections_and_returns_edit_time(self) -> None:
+        owner_id = 1_210_000_000 + secrets.randbelow(10_000_000)
+        app = create_app(settings=self._build_settings(owner_id=owner_id))
+        with TestClient(app) as client:
+            owner, _ = self._login(client, owner_id)
+            student, _ = self._login(client, owner_id + 1)
+            assert client.portal is not None
+            db = app.state.pool
+            call = client.portal.call
+            community_id = call(
+                db.fetchval,
+                "INSERT INTO communities (slug, name) VALUES ($1, 'KB') RETURNING id",
+                f"kb-{owner_id}",
+            )
+            params = {"community_id": community_id}
+            path = "/api/v1/knowledge"
+            admin = "/api/v1/admin/knowledge"
+            try:
+                ids = {
+                    slug: call(
+                        db.fetchval,
+                        """
+                    INSERT INTO knowledge_sections (community_id, slug, title)
+                    VALUES ($1, $2, $2) RETURNING id
+                    """,
+                        community_id,
+                        slug,
+                    )
+                    for slug in ("clubs", "about", "courses", "help")
+                }
+                call(
+                    db.executemany,
+                    """
+                    INSERT INTO knowledge_articles (section_id, slug, title, status, catalog_visible)
+                    VALUES ($1, $2, $2, $3, $4)
+                    """,
+                    [
+                        (ids["clubs"], "draft", "draft", True),
+                        (ids["clubs"], "unlisted", "published", False),
+                    ],
+                )
+                unpublished = call(
+                    db.fetchval,
+                    """
+                    INSERT INTO knowledge_sections (community_id, slug, title, status)
+                    VALUES ($1, 'private', 'Private', 'draft') RETURNING id
+                    """,
+                    community_id,
+                )
+                call(
+                    db.execute,
+                    """
+                    INSERT INTO knowledge_articles (section_id, slug, title, status)
+                    VALUES ($1, 'unreleased', 'Unreleased', 'published')
+                    """,
+                    unpublished,
+                )
+                call(
+                    db.execute,
+                    """
+                    INSERT INTO event_series (community_id, slug, title, series_type, status)
+                    VALUES ($1, 'idea', 'Draft course', 'course', 'draft')
+                    """,
+                    community_id,
+                )
+                # Draft-only, unlisted-only and genuinely empty are not catalog content.
+                self.assertEqual(
+                    client.get(
+                        f"{path}/sections", params=params, headers=student
+                    ).json(),
+                    [],
+                )
+                editor_sections = client.get(
+                    f"{admin}/sections", params=params, headers=owner
+                )
+                self.assertEqual(
+                    {row["slug"] for row in editor_sections.json()}, set(ids)
+                )
+
+                summary = "Клуб рассказывает о технологиях. " * 20
+                created = client.post(
+                    f"{admin}/articles",
+                    headers=owner,
+                    json={
+                        "section_id": ids["help"],
+                        "slug": "material",
+                        "title": "Материал",
+                        "article_type": "help",
+                        "summary": summary,
+                        "status": "published",
+                    },
+                )
+                self.assertEqual(created.status_code, 201, created.text)
+                data = created.json()
+                self.assertEqual(data["summary"], summary)
+
+                call(
+                    db.execute,
+                    """
+                    INSERT INTO event_series (community_id, slug, title, series_type, status)
+                    VALUES ($1, 'regular', 'Regular', 'course', 'published')
+                    """,
+                    community_id,
+                )
+                shown = client.get(f"{path}/sections", params=params, headers=student)
+                self.assertEqual(
+                    [row["slug"] for row in shown.json()], ["courses", "help"]
+                )
+
+                # Link edits are reflected even if there were no scalar fields to update.
+                changed = client.patch(
+                    f"{admin}/articles/{data['id']}",
+                    headers=owner,
+                    json={
+                        "links": [
+                            {
+                                "label": "Материалы",
+                                "url": "https://example.org/material",
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(changed.status_code, 200, changed.text)
+                edited_at = changed.json()["updated_at"]
+                self.assertGreater(
+                    datetime.fromisoformat(edited_at),
+                    datetime.fromisoformat(data["updated_at"]),
+                )
+                listed = client.get(
+                    f"{path}/articles", params=params, headers=student
+                ).json()
+                self.assertEqual([row["id"] for row in listed], [data["id"]])
+                by_id = client.get(
+                    f"{path}/articles/{data['id']}", headers=student
+                ).json()
+                by_slug = client.get(
+                    f"{path}/article-by-slug/material", params=params, headers=student
+                ).json()
+                for row in (listed[0], by_id, by_slug):
+                    self.assertEqual(row["updated_at"], edited_at)
+                    self.assertEqual(row["summary"], summary)
+            finally:
+                call(db.execute, "DELETE FROM communities WHERE id=$1", community_id)
+
     def test_mentorship_request_and_admin_review_flow(self) -> None:
         user_id = 810_000_000 + secrets.randbelow(10_000_000)
         with TestClient(

@@ -371,6 +371,7 @@ export interface KnowledgeArticleSummary {
   article_type: "club" | "course" | "opportunity" | "about" | "help";
   title: string;
   summary: string;
+  updated_at?: string | null;
   cover_image_url: string | null;
   catalog_visible: boolean;
   entity_type: string | null;

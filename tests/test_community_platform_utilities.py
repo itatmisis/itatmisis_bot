@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from bot.handlers.common import mini_app_deep_link
 from utils.links import (
     get_event_application_link,
@@ -24,7 +26,7 @@ from community.attribution import (
     OrganizationUnitSummary,
     SemesterSummary,
 )
-from community.knowledge import KnowledgeArticleUpdate
+from community.knowledge import KnowledgeArticleCreate, KnowledgeArticleUpdate
 from community.models import AuthenticatedUser, RoleAssignment
 from community.tracking import (
     ANALYTICS_EVENT_NAMES,
@@ -347,6 +349,24 @@ class CommunityPlatformUtilityTests(unittest.TestCase):
             "/",
         ):
             self.assertIn(path, paths)
+
+    def test_article_summary_accepts_complete_authored_copy_or_rejects_it(self) -> None:
+        text = "ю" * 2_000
+        values = {
+            "section_id": 1,
+            "slug": "material",
+            "title": "Материал",
+            "article_type": "help",
+        }
+        for model, fields in (
+            (KnowledgeArticleCreate, values),
+            (KnowledgeArticleUpdate, {}),
+        ):
+            self.assertEqual(
+                model.model_validate({**fields, "summary": text}).summary, text
+            )
+            with self.assertRaises(ValidationError):
+                model.model_validate({**fields, "summary": text + "я"})
 
     def test_article_update_accepts_legacy_club_slug(self) -> None:
         payload = KnowledgeArticleUpdate(slug="robot_club")

@@ -120,15 +120,28 @@ class PostgresKnowledgeRepository:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
 
-    async def list_sections(self, *, community_id: int) -> list[KnowledgeSection]:
+    async def list_sections(
+        self, *, community_id: int, include_empty: bool = False
+    ) -> list[KnowledgeSection]:
         rows = await self.pool.fetch(
             """
-            SELECT id, slug, title, description, sort_order
-            FROM knowledge_sections
-            WHERE community_id = $1 AND status = 'published'
-            ORDER BY sort_order, id
+            SELECT section.id, section.slug, section.title, section.description, section.sort_order
+            FROM knowledge_sections AS section
+            WHERE section.community_id = $1 AND section.status = 'published'
+              AND ($2::boolean OR EXISTS (
+                  SELECT 1 FROM knowledge_articles AS article
+                  WHERE article.section_id = section.id
+                    AND article.status = 'published' AND article.catalog_visible
+              ) OR (section.slug = 'courses' AND EXISTS (
+                  -- The student catalog also renders published course series here.
+                  SELECT 1 FROM event_series AS series
+                  WHERE series.community_id = section.community_id
+                    AND series.series_type = 'course' AND series.status = 'published'
+              )))
+            ORDER BY section.sort_order, section.id
             """,
             community_id,
+            include_empty,
         )
         return [KnowledgeSection(**dict(row)) for row in rows]
 
@@ -152,6 +165,7 @@ class PostgresKnowledgeRepository:
                 article.article_type,
                 article.title,
                 article.summary,
+                article.updated_at,
                 article.cover_image_url,
                 article.catalog_visible,
                 article.entity_type,
@@ -187,6 +201,7 @@ class PostgresKnowledgeRepository:
                   OR article.title ILIKE '%' || $5 || '%'
                   OR article.summary ILIKE '%' || $5 || '%'
               )
+              AND ($6 OR section.status = 'published')
               AND ($6 OR article.status = 'published')
               AND ($6 OR article.catalog_visible)
             ORDER BY section.sort_order, article.sort_order, article.title
@@ -413,12 +428,12 @@ class PostgresKnowledgeRepository:
                     assignments.append(
                         "published_at = COALESCE(published_at, CURRENT_TIMESTAMP)"
                     )
-                if assignments:
-                    assignments.append("updated_at = CURRENT_TIMESTAMP")
-                    await connection.execute(
-                        f"UPDATE knowledge_articles SET {', '.join(assignments)} WHERE id = $1",  # noqa: S608
-                        *values,
-                    )
+                # Link-only and attribution-only edits change the article too.
+                assignments.append("updated_at = CURRENT_TIMESTAMP")
+                await connection.execute(
+                    f"UPDATE knowledge_articles SET {', '.join(assignments)} WHERE id = $1",  # noqa: S608
+                    *values,
+                )
                 if payload.links is not None:
                     await self._replace_links(connection, article_id, payload.links)
                 if relation_fields.intersection(fields):

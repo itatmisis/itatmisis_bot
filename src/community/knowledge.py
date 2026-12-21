@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal, Protocol
 from urllib.parse import urlparse
 
@@ -13,6 +14,9 @@ ArticleType = Literal["club", "course", "opportunity", "about", "help"]
 ContentStatus = Literal["draft", "published", "archived"]
 LinkType = Literal["external", "chat", "internal", "showcase"]
 SubscriptionTarget = Literal["club", "series", "article"]
+
+# Authored copy is stored as TEXT; validate the full input rather than slicing it.
+MAX_ARTICLE_SUMMARY_LENGTH = 2_000
 
 
 class KnowledgeSection(BaseModel):
@@ -51,6 +55,7 @@ class KnowledgeArticleSummary(BaseModel):
     article_type: ArticleType
     title: str
     summary: str
+    updated_at: datetime | None = None
     cover_image_url: str | None = None
     catalog_visible: bool = True
     entity_type: str | None = None
@@ -71,7 +76,7 @@ class KnowledgeArticleCreate(AttributionFields):
     slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,79}$")
     article_type: ArticleType
     title: str = Field(min_length=2, max_length=256)
-    summary: str = Field(default="", max_length=500)
+    summary: str = Field(default="", max_length=MAX_ARTICLE_SUMMARY_LENGTH)
     body: str = Field(default="", max_length=50_000)
     cover_image_url: str | None = Field(default=None, max_length=2048)
     catalog_visible: bool = True
@@ -100,7 +105,7 @@ class KnowledgeArticleUpdate(BaseModel):
     slug: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{1,79}$")
     article_type: ArticleType | None = None
     title: str | None = Field(default=None, min_length=2, max_length=256)
-    summary: str | None = Field(default=None, max_length=500)
+    summary: str | None = Field(default=None, max_length=MAX_ARTICLE_SUMMARY_LENGTH)
     body: str | None = Field(default=None, max_length=50_000)
     cover_image_url: str | None = Field(default=None, max_length=2048)
     catalog_visible: bool | None = None
@@ -132,7 +137,9 @@ class Subscription(BaseModel):
 
 
 class KnowledgeRepository(Protocol):
-    async def list_sections(self, *, community_id: int) -> list[KnowledgeSection]:
+    async def list_sections(
+        self, *, community_id: int, include_empty: bool = False
+    ) -> list[KnowledgeSection]:
         ...
 
     async def list_articles(

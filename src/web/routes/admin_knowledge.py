@@ -32,7 +32,7 @@ async def list_sections(
 ) -> list[KnowledgeSection]:
     if not has_permission_in_any_scope(user, "content.write"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return await service.repository.list_sections(community_id=community_id)
+    return await service.repository.list_sections(community_id=community_id, include_empty=True)
 
 
 @router.get("/articles", response_model=list[KnowledgeArticleSummary])

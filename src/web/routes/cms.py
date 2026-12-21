@@ -123,7 +123,7 @@ async def list_sections(
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
 ) -> list[KnowledgeSection]:
     del actor_id
-    return await service.repository.list_sections(community_id=1)
+    return await service.repository.list_sections(community_id=1, include_empty=True)
 
 
 @router.get("/knowledge/articles", response_model=list[KnowledgeArticleSummary])
