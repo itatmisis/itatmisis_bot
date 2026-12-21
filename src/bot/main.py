@@ -260,7 +260,9 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         dp.update.outer_middleware(UserMiddleware(user_repo))
         # Update-level gates render translated prompts before event dispatch.
         dp.update.outer_middleware(locale)
-        dp.update.outer_middleware(BotAnalyticsMiddleware(tracking_repo))
+        dp.update.outer_middleware(
+            BotAnalyticsMiddleware(tracking_repo, bot_username=settings.bot_name)
+        )
         dp.update.outer_middleware(
             ProfileVisibilityGateMiddleware(community_profile_repo)
         )

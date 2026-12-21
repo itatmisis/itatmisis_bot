@@ -1,13 +1,31 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+
+from community.feedback import FeedbackType
 
 
 ACLOGIN_ACTION_PREFIX = "aclogin:"
 REDACTED_ACLOGIN_ACTION = f"{ACLOGIN_ACTION_PREFIX}<redacted>"
+
+
+# Only commands actually handled by this bot (including its short-link router).
+TRACKED_BOT_COMMANDS = frozenset({
+    "start", "help", "cancel", "shorten", "chatid", "mediachat", "set_mentorship_thread",
+})
+# Shared with the read projection for events written before normalization.
+REGCONF_KEY = re.compile(r"^regconf:(?:o[0-9]+|[0-9a-f]{32}):")
+
+
+def canonical_button_action(action: str) -> str:
+    """Drop profile form state and registration instance keys, not the button press."""
+    if action.startswith("pf_mj:"):
+        return "pf_mj"
+    return REGCONF_KEY.sub("regconf:id:", action)
+
 
 ANALYTICS_EVENT_NAMES = frozenset(
     {
@@ -129,9 +147,23 @@ class AnalyticsEventCreate(BaseModel):
         normalized = value.strip().lower()
         if info.field_name == "action" and normalized.startswith(ACLOGIN_ACTION_PREFIX):
             return REDACTED_ACLOGIN_ACTION
+        if info.field_name == "action" and info.data.get("event_name") == "bot_button_clicked":
+            normalized = canonical_button_action(normalized)
         if not SAFE_CODE.fullmatch(normalized):
             raise ValueError("analytics attribution contains unsafe characters")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_action(self) -> "AnalyticsEventCreate":
+        if self.event_name == "bot_command_used" and self.action not in TRACKED_BOT_COMMANDS:
+            raise ValueError("untracked bot command")
+        elif self.event_name == "feedback_submitted":
+            # Cached event-card clients omitted action. That form only submits feedback.
+            if self.action is None and self.entity_type == "event":
+                self.action = "feedback"
+            if self.action not in get_args(FeedbackType):
+                raise ValueError("feedback_submitted requires action feedback or bug_report")
+        return self
 
     @model_validator(mode="after")
     def validate_properties(self) -> "AnalyticsEventCreate":

@@ -6,12 +6,17 @@ import json
 import os
 import secrets
 import unittest
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
+from aiogram import Bot, Dispatcher
+from aiogram.types import CallbackQuery, Message
 from fastapi.testclient import TestClient
 
+from bot.middlewares.analytics import BotAnalyticsMiddleware
 from bot.settings import Settings
+from repositories.community.tracking import PostgresTrackingRepository
 from web.app import create_app
 
 
@@ -218,6 +223,100 @@ class WebApiIntegrationTests(unittest.TestCase):
                     WHERE user_id = $1 AND scope_type = 'community' AND scope_id = $2
                 """, analyst_id, community)
                 call(pool.execute, "DELETE FROM communities WHERE id = $1", community)
+
+    def test_bot_updates_and_feedback_reach_usage_without_payload_noise(self) -> None:
+        uid = 1_800_000_000 + secrets.randbelow(10_000_000)
+        app = create_app(settings=self._build_settings(owner_id=uid))
+        with TestClient(app) as client, ExitStack() as cleanup:
+            owner, _ = self._login(client, uid)
+            assert client.portal is not None
+            call, pool = client.portal.call, app.state.pool
+            cleanup.callback(call, pool.execute, "DELETE FROM analytics_events WHERE user_id = $1", uid)
+            path = "/api/v1/admin/analytics/usage?days=7"
+
+            def metrics():
+                response = client.get(path, headers=owner)
+                self.assertEqual(response.status_code, 200, response.text)
+                return {(r["event_name"], r["action"]): (r["actions"], r["previous_actions"])
+                        for r in response.json()["actions"]}
+
+            async def feed_telegram():
+                dp = Dispatcher()
+                dp.update.outer_middleware(BotAnalyticsMiddleware(
+                    PostgresTrackingRepository(pool), bot_username="itam_bot"
+                ))
+                # Echo updates locally: skipping analytics must not swallow a command
+                # or pass a normalized (and hence unusable) payload to the handler.
+                @dp.message()
+                async def on_message(message: Message):
+                    return message.text
+
+                @dp.callback_query()
+                async def on_callback(callback: CallbackQuery):
+                    return callback.data
+
+                sender = {"id": uid, "is_bot": False, "first_name": "Fixture"}
+                async with Bot(BOT_TOKEN) as bot:
+                    for idx, raw in enumerate(("/new", "/model", "/vlados7529", "/help@other_bot",
+                                               "/help@ITAM_BOT", "/start source", "regconf:o192:yes",
+                                               "regconf:o777:no", "pf_mj:add_pm:bd,do")):
+                        payload = ({"message": {"message_id": idx + 1, "date": 1700000000, "from": sender,
+                                                "chat": {"id": uid, "type": "private"}, "text": raw}}
+                                   if raw.startswith("/") else
+                                   {"callback_query": {"id": str(idx), "chat_instance": "test", "from": sender,
+                                                       "data": raw}})
+                        self.assertEqual(await dp.feed_raw_update(bot, {
+                            "update_id": uid * 100 + idx, **payload,
+                        }), raw)
+                await dp.storage.close()
+
+            before = metrics()
+            call(feed_telegram)
+            stored = call(pool.fetch, """
+                SELECT event_name, action FROM analytics_events
+                WHERE user_id = $1 AND surface = 'bot' ORDER BY telegram_update_id
+            """, uid)
+            self.assertEqual([tuple(r) for r in stored], [
+                ("bot_command_used", "help"), ("bot_started", "start"),
+                ("bot_button_clicked", "regconf:id:yes"), ("bot_button_clicked", "regconf:id:no"),
+                ("bot_button_clicked", "pf_mj"),
+            ])
+            for extra, expected in (
+                ({"entity_type": "event", "source": "event_card"}, 204),
+                ({"entity_type": "event", "source": "event_card", "action": "feedback"}, 204),
+                ({"entity_type": "user_feedback", "action": "bug_report"}, 204),
+                ({"entity_type": "user_feedback", "action": None}, 422),
+                ({"entity_type": "event", "action": "typo"}, 422),
+            ):
+                response = client.post("/api/v1/analytics/events", headers=owner,
+                                       json={"event_name": "feedback_submitted", **extra})
+                self.assertEqual(response.status_code, expected, response.text)
+            self.assertEqual(call(pool.fetchval, """
+                SELECT count(*) FROM analytics_events WHERE user_id = $1
+                AND event_name = 'feedback_submitted' AND action IS NULL
+            """, uid), 0)
+
+            # Existing rows (including the comparison period) are projected, not overwritten.
+            call(pool.executemany, """
+                INSERT INTO analytics_events (community_id, user_id, surface, event_name, action, entity_type, occurred_at)
+                VALUES (1, $1, $2, $3, $4, $5, CURRENT_TIMESTAMP - $6::integer * INTERVAL '1 day')
+            """, [(uid, "bot", "bot_button_clicked", "regconf:o41:yes", None, 8),
+                  (uid, "bot", "bot_button_clicked", "pf_mj:save:bd_do", None, 0),
+                  (uid, "bot", "bot_command_used", "model", None, 0),
+                  (uid, "mini_app", "feedback_submitted", None, "event", 0)])
+            after = metrics()
+            for key, current, previous in [
+                (("bot_button_clicked", "regconf:id:yes"), 1, 1),
+                (("bot_button_clicked", "regconf:id:no"), 1, 0),
+                (("bot_button_clicked", "pf_mj"), 2, 0),
+                (("feedback_submitted", "feedback"), 3, 0),
+                (("feedback_submitted", "bug_report"), 1, 0),
+            ]:
+                old_count, old_prev = before.get(key, (0, 0))
+                self.assertEqual(after[key], (old_count + current, old_prev + previous))
+            self.assertNotIn(("bot_command_used", "model"), after)
+            self.assertNotIn(("bot_button_clicked", "pf_mj:save:bd_do"), after)
+
     def test_analyst_scoped_read_only_audit(self) -> None:
         owner_id = 1_500_000_000 + secrets.randbelow(10_000_000)
         analyst_id, event_analyst_id = owner_id + 1, owner_id + 2

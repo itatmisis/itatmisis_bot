@@ -12,7 +12,9 @@ from aiogram import BaseMiddleware, types
 from community.tracking import (
     ACLOGIN_ACTION_PREFIX,
     REDACTED_ACLOGIN_ACTION,
+    TRACKED_BOT_COMMANDS,
     AnalyticsEventCreate,
+    canonical_button_action,
 )
 from repositories.community.tracking import PostgresTrackingRepository
 from utils.observability import error_fields
@@ -28,14 +30,19 @@ def normalize_bot_action(value: str) -> str:
     normalized = value.strip().lower().lstrip("/")
     if normalized.startswith(ACLOGIN_ACTION_PREFIX):
         return REDACTED_ACLOGIN_ACTION
-    normalized = normalized.split("@", 1)[0]
+    normalized = canonical_button_action(normalized).split("@", 1)[0]
     normalized = _IDENTIFIER.sub("id", normalized)
     normalized = _UNSAFE.sub("_", normalized)
     parts = [part for part in normalized.split(":") if part][:4]
     return ":".join(parts)[:64] or "unknown"
 
 
-def classify_bot_update(update: types.Update) -> tuple[str, str, str | None] | None:
+def classify_bot_update(
+    update: types.Update,
+    *,
+    bot_username: str = "",
+    has_active_state: bool = False,
+) -> tuple[str, str, str | None] | None:
     if update.callback_query is not None:
         callback_data = update.callback_query.data
         return (
@@ -46,10 +53,21 @@ def classify_bot_update(update: types.Update) -> tuple[str, str, str | None] | N
     message = update.message or update.edited_message
     if message is None:
         return None
-    text = message.text or ""
+    text = message.text or message.caption or ""
     if text.startswith("/"):
-        command = text.split(maxsplit=1)[0]
-        action = normalize_bot_action(command)
+        # Match the raw command before lossy callback normalization. Never keep
+        # arguments, usernames or an arbitrary command as an analytics dimension.
+        action, at, mention = text.split(maxsplit=1)[0][1:].lower().partition("@")
+        if action not in TRACKED_BOT_COMMANDS:
+            return None
+        if at and (not mention or mention != bot_username.lstrip("@").lower()):
+            return None
+        # In a shared chat, a bare /cancel without an ITAM flow is ambiguous.
+        if (
+            action == "cancel" and message.chat.type != "private"
+            and not at and not has_active_state
+        ):
+            return None
         return (
             "bot_started" if action == "start" else "bot_command_used",
             action,
@@ -60,8 +78,9 @@ def classify_bot_update(update: types.Update) -> tuple[str, str, str | None] | N
 
 
 class BotAnalyticsMiddleware(BaseMiddleware):
-    def __init__(self, repository: PostgresTrackingRepository) -> None:
+    def __init__(self, repository: PostgresTrackingRepository, *, bot_username: str) -> None:
         self.repository = repository
+        self.bot_username = bot_username
 
     async def __call__(
         self,
@@ -74,7 +93,9 @@ class BotAnalyticsMiddleware(BaseMiddleware):
         if not isinstance(event, types.Update):
             return await handler(event, data)
         user: types.User | None = data.get("event_from_user")
-        classified = classify_bot_update(event)
+        classified = classify_bot_update(
+            event, bot_username=self.bot_username, has_active_state=bool(data.get("raw_state"))
+        )
         if user is None or classified is None:
             return await handler(event, data)
 
