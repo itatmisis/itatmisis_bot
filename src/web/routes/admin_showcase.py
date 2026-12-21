@@ -15,6 +15,7 @@ from fastapi.responses import Response
 from redis.exceptions import RedisError
 
 from bot.settings import Settings
+from community.analyst import AnalystCounts, MentorCount, MentorshipCount
 from community.access import ResourceScope, has_permission
 from community.showcase import (
     AdminMentorshipRequest,
@@ -28,6 +29,8 @@ from community.showcase import (
     ShowcaseService,
 )
 from community.attendance import UserLookup
+from repositories.community.analyst import AnalystReadRepository
+from web.analyst import analyst_projection, get_analyst_reads
 from web.dependencies import CurrentUser, get_settings, get_showcase_service
 
 from web.mentorship_exports import (
@@ -95,12 +98,14 @@ def require_mentor_profiles(user: CurrentUser, community_id: int = 1) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
 
-@router.get("/mentors", response_model=list[AdminMentorSummary])
+@router.get("/mentors", response_model=list[AdminMentorSummary] | AnalystCounts[MentorCount])
 async def list_mentors(
     user: CurrentUser,
     service: Annotated[ShowcaseService, Depends(get_showcase_service)],
-) -> list[AdminMentorSummary]:
-    require_mentor_profiles(user)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[AdminMentorSummary] | AnalystCounts[MentorCount]:
+    if analyst_projection(user, ResourceScope(community_id=1), "mentorship.manage", "content.write"):
+        return await reads.mentors(1)
     return await service.repository.list_admin_mentors(community_id=1)
 
 
@@ -186,13 +191,15 @@ async def update_mentor(
     return mentor
 
 
-@router.get("/mentorship/requests", response_model=list[AdminMentorshipRequest])
+@router.get("/mentorship/requests", response_model=list[AdminMentorshipRequest] | AnalystCounts[MentorshipCount])
 async def list_requests(
     user: CurrentUser,
     service: Annotated[ShowcaseService, Depends(get_showcase_service)],
     request_status: Annotated[str | None, Query(alias="status", max_length=32)] = None,
-) -> list[AdminMentorshipRequest]:
-    require_mentorship(user)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[AdminMentorshipRequest] | AnalystCounts[MentorshipCount]:
+    if analyst_projection(user, ResourceScope(community_id=1), "mentorship.manage"):
+        return await reads.mentorship(1, request_status)
     return await service.repository.list_requests(status=request_status)
 
 

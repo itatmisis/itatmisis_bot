@@ -334,8 +334,18 @@ async def get_session_user(
             resolution_ms,
         )
     path = request.url.path
+    is_admin_path = path == "/api/v1/admin" or path.startswith("/api/v1/admin/")
+    # One boundary for all admin routers, for both bearer sessions and CMS actors.
+    # An analyst assignment must not be escalated into a write via a second grant
+    # or legacy bot rights. Member self-service and authentication are separate.
+    admin_handler = route == "/api/v1/admin" or route.startswith("/api/v1/admin/")
+    if (
+        (admin_handler or is_admin_path)
+        and request.method not in {"GET", "HEAD", "OPTIONS"}
+        and any(assignment.role == "analyst" for assignment in user.roles)
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     if is_external_consultant(user):
-        is_admin_path = path == "/api/v1/admin" or path.startswith("/api/v1/admin/")
         is_credit_path = path == "/api/v1/credit" or path.startswith("/api/v1/credit/")
         if is_admin_path and (request.method, path) != (
             "GET",

@@ -6,6 +6,7 @@ from io import StringIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
+from community.access import ResourceScope, has_permission
 from community.models import AuthenticatedUser
 from community.roles import (
     AdminUserSummary,
@@ -57,8 +58,16 @@ async def role_review_status(
     repository: Annotated[PostgresRoleRepository, Depends(get_role_repository)],
     community_id: int = 1,
 ) -> RoleReviewStatus:
-    require_access_admin(user)
-    return await repository.review_status(community_id=community_id)
+    if is_access_admin(user):
+        return await repository.review_status(community_id=community_id)
+    if not has_permission(user, "audit.read", ResourceScope(community_id=community_id)):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    result = await repository.review_status(community_id=community_id)
+    # Construct from an allowlist: no reviewer identity or free-text note.
+    return RoleReviewStatus(
+        community_id=result.community_id, active_assignment_count=result.active_assignment_count,
+        last_reviewed_at=result.last_reviewed_at,
+    )
 
 
 @router.post("/reviews", response_model=RoleReviewStatus)

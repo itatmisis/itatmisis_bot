@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from bot.settings import Settings
 from bot.telegram_session import telegram_session
+from community.analyst import AnalystBroadcastTargets
 from community.access import ResourceScope, has_permission
 from community.events import EventService
 from community.series import SeriesService
@@ -24,6 +25,7 @@ from repositories.broadcasts import (
 from repositories.broadcasts.postgres import PERSONAL_AUDIENCE, STUDENT_SEGMENT_AUDIENCE
 from repositories.subscriptions import CLUB_SUBSCRIPTION_COLUMNS, SUBSCRIPTION_COLUMNS
 from services.audit import AdminAuditService
+from web.analyst import analyst_projection
 from web.dependencies import (
     CurrentUser,
     get_audit_service,
@@ -262,8 +264,12 @@ async def list_student_broadcast_targets(
     user: CurrentUser,
     repository: Annotated[BroadcastRepositoryPostgres, Depends(get_broadcast_repository)],
 ) -> dict[str, list[dict]]:
-    require_permission(user)
-    return await repository.list_student_targets()
+    # The target catalog contains clubs and event occurrences, not recipient lists.
+    restricted = analyst_projection(user, ResourceScope(community_id=1), "broadcasts.manage")
+    targets = await repository.list_student_targets()
+    if restricted:
+        return AnalystBroadcastTargets.model_validate(targets).model_dump()
+    return targets
 
 
 @router.post("/preflight", response_model=BroadcastPreview)

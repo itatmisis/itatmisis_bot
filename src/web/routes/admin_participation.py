@@ -12,7 +12,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel, Field
 
-from community.access import ResourceScope, has_permission
+from community.analyst import AnalystCounts, ApplicationCount, TeamCount
+from community.access import has_permission
 from community.application_identity import (
     CANONICAL_APPLICATION_FIELDS,
     application_identity_answer,
@@ -28,6 +29,8 @@ from community.participation import (
 )
 from community.notifications import CommunityNotificationService
 from repositories.community.registration_confirmations import PostgresRegistrationConfirmations
+from repositories.community.analyst import AnalystReadRepository
+from web.analyst import analyst_projection, event_scope, get_analyst_reads
 from web.dependencies import (
     CurrentUser,
     get_notification_service,
@@ -118,34 +121,22 @@ async def require_event_permission(
     user: CurrentUser,
     service: Annotated[ParticipationService, Depends(get_participation_service)],
 ) -> None:
-    values = await service.repository.get_event_scope(event_id)
-    if values is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
-        )
-    community_id, campaign_id, series_id, lead_club_id = values
-    if not has_permission(
-        user,
-        "applications.manage",
-        ResourceScope(
-            community_id=community_id,
-            campaign_id=campaign_id,
-            series_id=series_id,
-            event_id=event_id,
-            club_id=lead_club_id,
-        ),
-    ):
+    scope = await event_scope(event_id, service.repository)
+    if not has_permission(user, "applications.manage", scope):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
 
-@router.get("/events/{event_id}/applications", response_model=list[Application])
+@router.get("/events/{event_id}/applications", response_model=list[Application] | AnalystCounts[ApplicationCount])
 async def event_applications(
     event_id: int,
     user: CurrentUser,
     service: Annotated[ParticipationService, Depends(get_participation_service)],
     confirmations: Annotated[PostgresRegistrationConfirmations, Depends(get_registration_confirmations)],
-) -> list[Application]:
-    await require_event_permission(event_id, user, service)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[Application] | AnalystCounts[ApplicationCount]:
+    scope = await event_scope(event_id, service.repository)
+    if analyst_projection(user, scope, "applications.manage"):
+        return await reads.applications(event_id)
     applications = await service.repository.list_event_applications(event_id=event_id)
     if not applications:
         return applications
@@ -385,14 +376,17 @@ class OrganizerTeamResponse(Team):
     application: Application
 
 
-@router.get("/events/{event_id}/teams", response_model=list[Team])
+@router.get("/events/{event_id}/teams", response_model=list[Team] | AnalystCounts[TeamCount])
 async def event_teams(
     event_id: int,
     user: CurrentUser,
     service: Annotated[ParticipationService, Depends(get_participation_service)],
     confirmations: Annotated[PostgresRegistrationConfirmations, Depends(get_registration_confirmations)],
-) -> list[Team]:
-    await require_event_permission(event_id, user, service)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[Team] | AnalystCounts[TeamCount]:
+    scope = await event_scope(event_id, service.repository)
+    if analyst_projection(user, scope, "applications.manage"):
+        return await reads.teams(event_id)
     teams = await service.repository.list_event_teams(event_id=event_id)
     if not teams:
         return teams

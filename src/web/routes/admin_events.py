@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from community.analyst import AnalystCounts, PlanCount
 from community.access import (
     ResourceScope,
     can_use_club_attribution,
@@ -32,6 +33,8 @@ from community.series import SeriesService
 from bot.settings import Settings
 from utils.links import get_event_application_link, get_event_registration_link
 from web.event_plan_exports import event_plans_export
+from repositories.community.analyst import AnalystReadRepository
+from web.analyst import analyst_projection, event_scope, get_analyst_reads
 from web.dependencies import (
     CurrentUser,
     get_attendance_service,
@@ -296,14 +299,19 @@ async def load_event_plans(
     return event, await event_service.repository.list_event_plans(event_id=event_id)
 
 
-@router.get("/{event_id}/plans", response_model=list[EventPlanView])
+@router.get("/{event_id}/plans", response_model=list[EventPlanView] | AnalystCounts[PlanCount])
 async def list_event_plans(
     event_id: int,
     user: CurrentUser,
     event_service: Annotated[EventService, Depends(get_event_service)],
-) -> list[EventPlanView]:
-    _, plans = await load_event_plans(event_id, user, event_service)
-    return plans
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[EventPlanView] | AnalystCounts[PlanCount]:
+    scope = await event_scope(event_id, event_service.repository)
+    if not has_permission(user, "events.read", scope):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if analyst_projection(user, scope, "applications.manage", "attendance.manage"):
+        return await reads.plans(event_id)
+    return await event_service.repository.list_event_plans(event_id=event_id)
 
 
 @router.get("/{event_id}/plans.csv", response_class=Response)

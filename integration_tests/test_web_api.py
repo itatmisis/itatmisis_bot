@@ -218,6 +218,168 @@ class WebApiIntegrationTests(unittest.TestCase):
                     WHERE user_id = $1 AND scope_type = 'community' AND scope_id = $2
                 """, analyst_id, community)
                 call(pool.execute, "DELETE FROM communities WHERE id = $1", community)
+    def test_analyst_scoped_read_only_audit(self) -> None:
+        owner_id = 1_500_000_000 + secrets.randbelow(10_000_000)
+        analyst_id, event_analyst_id = owner_id + 1, owner_id + 2
+        suffix = secrets.token_hex(5)
+        private = f"private-{suffix}@example.test"
+        cms_token = "analyst-ci-integration-service-token"
+        app = create_app(settings=self._build_settings(owner_id=owner_id, cms_service_token=cms_token))
+        base = "/api/v1/admin"
+        with TestClient(app, client=("192.0.2.41", 41000)) as client:
+            owner, _ = self._login(client, owner_id)
+            analyst, _ = self._login(client, analyst_id)
+            restricted, _ = self._login(client, event_analyst_id)
+            cms = {"X-ITAM-CMS-Token": cms_token, "X-ITAM-CMS-Actor-Id": str(analyst_id)}
+
+            def get(path: str, headers: dict[str, str], expected: int = 200):
+                response = client.get(base + path, headers=headers)
+                self.assertEqual(response.status_code, expected, (path, response.text))
+                return response.json()
+
+            def grant(user_id: int, role: str, scope: str, scope_id: int) -> int:
+                response = client.post(base + "/roles", headers=owner, json={
+                    "user_id": user_id, "role": role, "scope_type": scope, "scope_id": scope_id,
+                })
+                self.assertEqual(response.status_code, 201, response.text)
+                return response.json()["id"]
+
+            get("/feedback", {}, 401)
+            get("/feedback", analyst, 403)
+            _, event, occurrence = self._create_campaign_and_event(
+                client, owner, suffix=suffix, starts_at=datetime.now(UTC) + timedelta(days=2),
+            )
+            _, other_event, _ = self._create_campaign_and_event(
+                client, owner, suffix=f"{suffix}-other", starts_at=datetime.now(UTC) + timedelta(days=3),
+            )
+            assignment = grant(analyst_id, "analyst", "community", 1)
+            grant(event_analyst_id, "analyst", "event", event)
+
+            async def seed() -> tuple[int, int, int]:
+                async with app.state.pool.acquire() as db, db.transaction():
+                    section = await db.fetchval(
+                        "SELECT id FROM knowledge_sections WHERE community_id = 1 AND status = 'published' ORDER BY id LIMIT 1"
+                    )
+                    draft = await db.fetchval("""
+                        INSERT INTO knowledge_articles (section_id, slug, title, summary, body, status)
+                        VALUES ($1, $2, $3, $3, $3, 'draft') RETURNING id
+                    """, section, f"draft-{suffix}", private)
+                    published = await db.fetchval("""
+                        INSERT INTO knowledge_articles (section_id, slug, title, summary, body, status)
+                        VALUES ($1, $2, 'Public title', 'Public summary', 'Public body', 'published') RETURNING id
+                    """, section, f"published-{suffix}")
+                    mentor = await db.fetchval("""
+                        INSERT INTO mentors (community_id, slug, display_name, telegram_user_id, status)
+                        VALUES (1, $1, $2, $3, 'draft') RETURNING id
+                    """, f"mentor-{suffix}", private, owner_id)
+                    await db.execute("""
+                        INSERT INTO mentorship_requests (mentor_id, user_id, goal, context, admin_note, manager_comment)
+                        VALUES ($1, $2, $3, $3, $3, $3)
+                    """, mentor, owner_id, private)
+                    fb = await db.fetchval("""
+                        INSERT INTO user_feedback (user_id, feedback_type, event_id, message, resolution_note)
+                        VALUES ($1, 'feedback', $2, $3, $3) RETURNING id
+                    """, owner_id, event, private)
+                    await db.execute("""
+                        INSERT INTO telegram_users (id, first_name)
+                        SELECT $1::bigint + n, 'Synthetic requester' FROM generate_series(3, 7) n
+                    """, owner_id)
+                    await db.execute("""
+                        INSERT INTO privacy_requests (user_id, request_type, subject_id, request_message)
+                        SELECT $1::bigint + n, 'attendance_appeal', $2, $3 FROM generate_series(3, 7) n
+                    """, owner_id, occurrence, private)
+                    await db.execute("INSERT INTO event_plans (occurrence_id, user_id) VALUES ($1, $2)", occurrence, owner_id)
+                    await db.execute("""
+                        INSERT INTO event_applications (event_id, user_id, note, form_answers)
+                        VALUES ($1, $2, $3, jsonb_build_object('email', $3::text))
+                    """, event, owner_id, private)
+                    await db.execute("""
+                        INSERT INTO event_teams (event_id, name, captain_user_id) VALUES ($1, $2, $3)
+                    """, event, private, owner_id)
+                    return draft, published, fb
+
+            assert client.portal is not None
+            draft, published, fb = client.portal.call(seed)
+            reviewed = client.post(base + "/roles/reviews", headers=owner, json={"note": private})
+            self.assertEqual(reviewed.status_code, 200, reviewed.text)
+            self.assertEqual(get("/roles/reviews/status", owner)["last_review_note"], private)
+            # Old operational response is intact; the contact exists in the stored fixture.
+            self.assertTrue(any(f["message"] == private for f in get("/feedback", owner)))
+
+            for session in (analyst, cms):
+                event_base = f"/events/{event}"
+                for path, expected in {
+                    "/feedback": {"event_id": event, "status": "new", "feedback_type": "feedback"},
+                    "/mentors": {"status": "draft", "availability_status": "open"},
+                    "/mentorship/requests?status=submitted": {"status": "submitted"},
+                    "/privacy-requests": {"request_type": "attendance_appeal", "status": "submitted"},
+                    event_base + "/plans": {"occurrence_id": occurrence},
+                    event_base + "/applications": {"status": "submitted", "application_type": "individual"},
+                    event_base + "/teams": {"status": "forming"},
+                }.items():
+                    with self.subTest(path=path):
+                        data = get(path, session)
+                        self.assertEqual(set(data), {"groups"})
+                        self.assertTrue(any(all(r[k] == v for k, v in expected.items()) and r["count"] > 0
+                                            for r in data["groups"]), data)
+                        for row in data["groups"]:
+                            self.assertEqual(set(row), set(expected) | {"count"})
+                        if path == "/privacy-requests":
+                            self.assertTrue(all(r["count"] >= 5 for r in data["groups"]))
+                        self.assertNotIn(private, json.dumps(data))
+                sections = get("/knowledge/sections", session)
+                self.assertTrue(sections)
+                articles = get("/knowledge/articles", session)
+                draft_summary = next(a for a in articles if a["id"] == draft)
+                self.assertTrue(draft_summary["has_title"])
+                self.assertNotIn(private, json.dumps(draft_summary))
+                draft_details = get(f"/knowledge/articles/{draft}", session)
+                self.assertTrue(draft_details["has_body"])
+                self.assertNotIn("links", draft_details)
+                self.assertNotIn(private, json.dumps(draft_details))
+                self.assertEqual(get(f"/knowledge/articles/{published}", session)["body"], "Public body")
+                self.assertIn("usage", get("/analytics/consultant", session))
+                status = get("/roles/reviews/status", session)
+                self.assertGreater(status["active_assignment_count"], 0)
+                self.assertTrue(status["last_reviewed_at"])
+                self.assertIsNone(status["last_reviewed_by"])
+                self.assertEqual(status["last_review_note"], "")
+                targets = get("/broadcasts/targets", session)
+                self.assertEqual(set(targets), {"clubs", "events"})
+                self.assertTrue(any(item["id"] == event for item in targets["events"]))
+                for entry in targets["events"]:
+                    self.assertEqual(set(entry), {"id", "title", "occurrences"})
+                    self.assertTrue(all(set(o) == {"id", "starts_at"} for o in entry["occurrences"]))
+                self.assertTrue(all(set(c) == {"id", "title"} for c in targets["clubs"]))
+
+            # Resource grants do not imply community access, or access to another event.
+            for resource in ("plans", "applications", "teams"):
+                get(f"/events/{event}/{resource}", restricted)
+                get(f"/events/{other_event}/{resource}", restricted, 403)
+            for path in ("/feedback", "/mentors", "/privacy-requests", "/analytics/consultant"):
+                get(path, restricted, 403)
+            for path in ("/roles/reviews/status?community_id=2147483647",
+                         "/knowledge/sections?community_id=2147483647",
+                         "/knowledge/articles?community_id=2147483647",
+                         "/mentors/users?query=web", "/mentorship/requests.csv",
+                         f"/events/{event}/plans.csv", f"/events/{event}/applications.xlsx",
+                         "/roles/users", "/broadcasts"):
+                get(path, analyst, 403)
+            # Deny precedence also for a mixed role. A failed operation must not change data.
+            for mixed in (False, True):
+                if mixed:
+                    grant(analyst_id, "community_manager", "community", 1)
+                for session in (analyst, cms):
+                    for method, path, body in (
+                        ("POST", "/roles/reviews", {"note": "not saved"}),
+                        ("PUT", "/mentorship/settings", {"notification_chat_id": -123}),
+                        ("PATCH", f"/feedback/{fb}", {"status": "closed"}),
+                        ("DELETE", f"/roles/{assignment}", None),
+                    ):
+                        response = client.request(method, base + path, headers=session, json=body)
+                        self.assertEqual(response.status_code, 403, (path, response.text))
+            self.assertEqual(next(r for r in get("/feedback", owner) if r["id"] == fb)["status"], "new")
+            self.assertEqual(get("/roles/reviews/status", owner)["last_review_note"], private)
 
     def test_external_consultant_can_only_read_scrubbed_admin_dashboard(self) -> None:
         owner_id = 1_200_000_000 + secrets.randbelow(100_000_000)
