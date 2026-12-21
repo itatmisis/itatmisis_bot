@@ -21,6 +21,20 @@ from community.analytics import (
     UsageFunnelStep,
     UsageTotals,
 )
+from community.tracking import ACLOGIN_ACTION_PREFIX, REDACTED_ACLOGIN_ACTION
+
+
+# A single input for totals, days and both sides of the action comparison.
+# NOT MATERIALIZED lets PostgreSQL use each consumer's date/community indexes.
+_PRODUCT_EVENTS_CTE = f"""
+    product_events AS NOT MATERIALIZED (
+        SELECT community_id, user_id, occurred_at, surface, event_name,
+               CASE WHEN lower(trim(action)) LIKE '{ACLOGIN_ACTION_PREFIX}%'
+                    THEN '{REDACTED_ACLOGIN_ACTION}' ELSE action END AS action
+        FROM analytics_events
+        WHERE event_name NOT IN ('mini_app_web_vital', 'mini_app_performance')
+    )
+"""
 
 
 class PostgresAnalyticsRepository:
@@ -95,22 +109,22 @@ class PostgresAnalyticsRepository:
         previous_from_at = from_at - (to_at - from_at)
 
         totals = await self.pool.fetchrow(
-            """
-            WITH current_actions AS (
+            f"""
+            WITH {_PRODUCT_EVENTS_CTE}, current_actions AS (
                 SELECT user_id, surface
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $1
                   AND occurred_at >= $2 AND occurred_at < $3
                   AND ($5::text IS NULL OR surface = $5)
             ), previous_actions AS (
                 SELECT user_id
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $1
                   AND occurred_at >= $4 AND occurred_at < $2
                   AND ($5::text IS NULL OR surface = $5)
             ), first_actions AS (
                 SELECT user_id, min(occurred_at) AS first_seen_at
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $1
                   AND user_id IS NOT NULL
                   AND ($5::text IS NULL OR surface = $5)
@@ -161,8 +175,8 @@ class PostgresAnalyticsRepository:
             raise RuntimeError("usage analytics query returned no totals")
 
         daily_rows = await self.pool.fetch(
-            """
-            WITH dates AS (
+            f"""
+            WITH {_PRODUCT_EVENTS_CTE}, dates AS (
                 SELECT generate_series($1::date, $2::date, interval '1 day')::date AS day
             ), action_days AS (
                 SELECT (occurred_at AT TIME ZONE 'Europe/Moscow')::date AS day,
@@ -170,14 +184,14 @@ class PostgresAnalyticsRepository:
                        count(DISTINCT user_id)::integer AS unique_users,
                        count(*) FILTER (WHERE surface = 'bot')::integer AS bot_actions,
                        count(*) FILTER (WHERE surface = 'mini_app')::integer AS mini_app_actions
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $3
                   AND occurred_at >= $4 AND occurred_at < $5
                   AND ($6::text IS NULL OR surface = $6)
                 GROUP BY 1
             ), user_first_actions AS (
                 SELECT user_id, min(occurred_at) AS first_seen_at
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $3
                   AND user_id IS NOT NULL
                   AND ($6::text IS NULL OR surface = $6)
@@ -209,19 +223,19 @@ class PostgresAnalyticsRepository:
         )
 
         action_rows = await self.pool.fetch(
-            """
-            WITH current_period AS (
+            f"""
+            WITH {_PRODUCT_EVENTS_CTE}, current_period AS (
                 SELECT surface, event_name, action,
                        count(*)::integer AS actions,
                        count(DISTINCT user_id)::integer AS unique_users
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $1
                   AND occurred_at >= $2 AND occurred_at < $3
                   AND ($5::text IS NULL OR surface = $5)
                 GROUP BY surface, event_name, action
             ), previous_period AS (
                 SELECT surface, event_name, action, count(*)::integer AS actions
-                FROM analytics_events
+                FROM product_events
                 WHERE community_id = $1
                   AND occurred_at >= $4 AND occurred_at < $2
                   AND ($5::text IS NULL OR surface = $5)

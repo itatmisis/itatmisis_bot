@@ -1,8 +1,49 @@
 from __future__ import annotations
 
+import sqlite3
 import unittest
+from contextlib import closing
 
-from repositories.community.analytics import PostgresAnalyticsRepository
+from pydantic import ValidationError
+
+from bot.middlewares.analytics import normalize_bot_action
+from community.tracking import AnalyticsEventCreate
+from repositories.community.analytics import (
+    _PRODUCT_EVENTS_CTE,
+    PostgresAnalyticsRepository,
+)
+
+
+class UsageEventTests(unittest.TestCase):
+    def test_aclogin_redaction_is_idempotent_for_bot_and_api(self) -> None:
+        for action in ("aclogin:Mock-X_1", " ACLOGIN:@fixture ", "aclogin:", "aclogin:<redacted>"):
+            with self.subTest(action=action):
+                self.assertEqual(normalize_bot_action(action), "aclogin:<redacted>")
+                event = AnalyticsEventCreate(event_name="bot_button_clicked", action=action)
+                self.assertEqual(event.action, "aclogin:<redacted>")
+        self.assertEqual(normalize_bot_action("event:open:42"), "event:open:id")
+        for field in ({"action": "open:<x>"}, {"source": "aclogin:<redacted>"}):
+            with self.assertRaises(ValidationError):
+                AnalyticsEventCreate(event_name="event_opened", **field)
+
+    def test_product_counts_exclude_telemetry_by_event_name_not_action(self) -> None:
+        # Exercise the production SQL projection with no external service.
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE analytics_events
+                    (community_id, user_id, occurred_at, surface, event_name, action);
+                INSERT INTO analytics_events (surface, event_name, action) VALUES
+                    ('mini_app', 'mini_app_web_vital', NULL),
+                    ('mini_app', 'mini_app_performance', NULL),
+                    ('mini_app', 'mini_app_opened', NULL),
+                    ('bot', 'bot_button_clicked', 'mini_app_performance');
+            """)
+            counts = db.execute(f"""
+                WITH {_PRODUCT_EVENTS_CTE}
+                SELECT count(*), count(*) FILTER (WHERE surface = 'mini_app')
+                FROM product_events
+            """).fetchone()
+        self.assertEqual(counts, (2, 1))
 
 
 class FakeAnalyticsPool:

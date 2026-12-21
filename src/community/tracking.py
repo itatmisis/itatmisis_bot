@@ -3,8 +3,11 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
+
+ACLOGIN_ACTION_PREFIX = "aclogin:"
+REDACTED_ACLOGIN_ACTION = f"{ACLOGIN_ACTION_PREFIX}<redacted>"
 
 ANALYTICS_EVENT_NAMES = frozenset(
     {
@@ -120,10 +123,12 @@ class AnalyticsEventCreate(BaseModel):
         "action",
     )
     @classmethod
-    def safe_code(cls, value: str | None) -> str | None:
+    def safe_code(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
             return None
         normalized = value.strip().lower()
+        if info.field_name == "action" and normalized.startswith(ACLOGIN_ACTION_PREFIX):
+            return REDACTED_ACLOGIN_ACTION
         if not SAFE_CODE.fullmatch(normalized):
             raise ValueError("analytics attribution contains unsafe characters")
         return normalized

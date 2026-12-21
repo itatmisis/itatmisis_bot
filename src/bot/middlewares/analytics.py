@@ -9,7 +9,11 @@ from typing import Any
 
 from aiogram import BaseMiddleware, types
 
-from community.tracking import AnalyticsEventCreate
+from community.tracking import (
+    ACLOGIN_ACTION_PREFIX,
+    REDACTED_ACLOGIN_ACTION,
+    AnalyticsEventCreate,
+)
 from repositories.community.tracking import PostgresTrackingRepository
 from utils.observability import error_fields
 
@@ -22,6 +26,8 @@ _IDENTIFIER = re.compile(r"(?<![a-z0-9])(?:[0-9]+|[a-f0-9]{8,})(?![a-z0-9])")
 def normalize_bot_action(value: str) -> str:
     """Return a low-cardinality callback/command code without entity identifiers."""
     normalized = value.strip().lower().lstrip("/")
+    if normalized.startswith(ACLOGIN_ACTION_PREFIX):
+        return REDACTED_ACLOGIN_ACTION
     normalized = normalized.split("@", 1)[0]
     normalized = _IDENTIFIER.sub("id", normalized)
     normalized = _UNSAFE.sub("_", normalized)

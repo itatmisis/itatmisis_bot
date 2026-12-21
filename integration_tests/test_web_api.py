@@ -141,6 +141,84 @@ class WebApiIntegrationTests(unittest.TestCase):
         self.assertEqual(published.status_code, 200, published.text)
         return campaign.json()["id"], event_id, occurrence_id
 
+    def test_analyst_usage_masks_legacy_actions_and_counts_only_product_events(self) -> None:
+        owner_id = 1_400_000_000 + secrets.randbelow(100_000_000)
+        analyst_id = owner_id + 1
+        app = create_app(settings=self._build_settings(owner_id=owner_id))
+        with TestClient(app) as client:
+            owner, _ = self._login(client, owner_id)
+            analyst, _ = self._login(client, analyst_id)
+            assert client.portal is not None
+            call = client.portal.call
+            pool = app.state.pool
+            community = call(
+                pool.fetchval,
+                "INSERT INTO communities (slug, name) VALUES ($1, 'Usage test') RETURNING id",
+                f"usage-test-{owner_id}",
+            )
+            try:
+                grant = client.post("/api/v1/admin/roles", headers=owner, json={
+                    "user_id": analyst_id, "role": "analyst",
+                    "scope_type": "community", "scope_id": community,
+                })
+                self.assertEqual(grant.status_code, 201, grant.text)
+                now = datetime.now(UTC)
+                previous, current = now - timedelta(days=8), now - timedelta(days=1)
+                call(pool.executemany, """
+                    INSERT INTO analytics_events
+                        (community_id, user_id, occurred_at, surface, event_name, action)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                """, [
+                    (community, owner_id, previous, "bot", "bot_button_clicked", "aclogin:fixture-old"),
+                    (community, owner_id, current, "bot", "bot_button_clicked", "ACLOGIN:fixture-other"),
+                    (community, analyst_id, current, "mini_app", "mini_app_opened", None),
+                    *((community, analyst_id, when, "mini_app", name, None)
+                      for when in (previous, current)
+                      for name in ("mini_app_web_vital", "mini_app_performance")),
+                ])
+                write = client.post("/api/v1/analytics/events", headers=owner, json={
+                    "community_id": community, "surface": "bot", "event_name": "bot_button_clicked",
+                    "action": "aclogin:fixture-new",
+                })
+                self.assertEqual(write.status_code, 204, write.text)
+                stored = call(pool.fetchval, """
+                    SELECT action FROM analytics_events WHERE community_id = $1
+                    ORDER BY occurred_at DESC LIMIT 1
+                """, community)
+                self.assertEqual(stored, "aclogin:<redacted>")
+
+                path = "/api/v1/admin/analytics/usage"
+                params = {"community_id": community, "days": 7}
+                response = client.get(path, headers=analyst, params=params)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertNotIn("fixture-", response.text)
+                usage = response.json()
+                totals = usage["totals"]
+                self.assertEqual((totals["total_actions"], totals["bot_actions"],
+                                  totals["mini_app_actions"]), (3, 2, 1))
+                self.assertEqual((totals["active_users"], totals["new_users"]), (2, 1))
+                self.assertEqual(usage["deltas"]["total_actions_percent"], 200)
+                self.assertEqual(usage["deltas"]["active_users_percent"], 100)
+                self.assertEqual(usage["deltas"]["new_users_percent"], 0)
+                for key, expected in (("actions", 3), ("mini_app_actions", 1), ("new_users", 1)):
+                    self.assertEqual(sum(row[key] for row in usage["daily"]), expected)
+                self.assertEqual(
+                    [(row["action"], row["actions"], row["unique_users"], row["previous_actions"],
+                      row["change_percent"]) for row in usage["actions"]],
+                    [("aclogin:<redacted>", 2, 1, 1, 100), (None, 1, 1, 0, None)],
+                )
+                mini = client.get(path, headers=analyst, params={**params, "surface": "mini_app"})
+                self.assertEqual(mini.status_code, 200, mini.text)
+                self.assertEqual(mini.json()["totals"]["total_actions"], 1)
+                self.assertIsNone(mini.json()["deltas"]["total_actions_percent"])
+            finally:
+                call(pool.execute, "DELETE FROM analytics_events WHERE community_id = $1", community)
+                call(pool.execute, """
+                    DELETE FROM community_role_assignments
+                    WHERE user_id = $1 AND scope_type = 'community' AND scope_id = $2
+                """, analyst_id, community)
+                call(pool.execute, "DELETE FROM communities WHERE id = $1", community)
+
     def test_external_consultant_can_only_read_scrubbed_admin_dashboard(self) -> None:
         owner_id = 1_200_000_000 + secrets.randbelow(100_000_000)
         consultant_id = owner_id + 1
