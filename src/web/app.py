@@ -365,7 +365,7 @@ def create_app(
             app.state.cms_auth_repository = PostgresCmsAuthRepository(pg_pool)
             app.state.onboarding_repository = PostgresOnboardingRepository(pg_pool)
             app.state.attendance_service = AttendanceService(
-                PostgresAttendanceRepository(pg_pool),
+                PostgresAttendanceRepository(pg_pool, track_outcomes=app_settings.feature_analytics_enabled),
                 audit_service,
                 QrChallengeSigner(
                     app_settings.secret,

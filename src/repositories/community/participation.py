@@ -8,6 +8,7 @@ from community.events import ApplicationFormField
 from repositories.community.event_registration import schedule_is_closed
 from community.participation import (
     Application,
+    ApplicationWithdrawal,
     ApplicationStatus,
     ParticipationError,
     Team,
@@ -422,7 +423,7 @@ class PostgresParticipationRepository:
 
     async def withdraw(
         self, *, application_id: int, user_id: int
-    ) -> tuple[int, list[int]] | None:
+    ) -> ApplicationWithdrawal | None:
         async with self.pool.acquire() as connection, connection.transaction():
             # Strict global lock order: events -> event_teams -> event_applications.
             ref = await connection.fetchrow(
@@ -466,10 +467,11 @@ class PostgresParticipationRepository:
         application_id: int,
         user_id: int,
         declined_by_participant: bool = False,
-    ) -> tuple[int, list[int]] | None:
+    ) -> ApplicationWithdrawal | None:
         application = await connection.fetchrow(
             """
-            SELECT application.event_id, application.team_id, application.status
+            SELECT event.community_id, application.event_id, application.team_id,
+                   application.application_type, application.status
             FROM event_applications AS application
             JOIN events AS event ON event.id = application.event_id
             WHERE application.id = $1
@@ -523,7 +525,11 @@ class PostgresParticipationRepository:
                 application["team_id"],
             )
             recipients.update(row["user_id"] for row in members)
-        return application["event_id"], sorted(recipients)
+        return ApplicationWithdrawal(
+            community_id=application["community_id"], event_id=application["event_id"],
+            recipients=sorted(recipients), is_team=application["application_type"] == "team",
+            changed=application["status"] != "withdrawn",
+        )
 
 
 

@@ -64,6 +64,12 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
     if (submit && record.status !== 'review') throw new Error('Заявка осталась в черновике. Повторите отправку комиссии.');
     return record;
   }
+  async function saveDraft() {
+    const saved = await save(false);
+    if (getSessionToken() && (saved.status === 'draft' || saved.status === 'revision')) {
+      void communityApi.track('perezachet_draft_saved', 'academic_credit', saved.id);
+    }
+  }
   function attach(material: Material) {
     const add = (value: Data): Data => ({ ...value, file_ids: [...new Set([...value.file_ids, material.id])], primary_file_id: value.primary_file_id || (isEvidence(material.category) ? material.id : null) });
     return save(false, add(currentData.current)).then(() => {
@@ -126,6 +132,7 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
       void action.run(async () => {
         const saved = await save(true);
         if (getSessionToken()) {
+          void communityApi.track('perezachet_submitted', 'academic_credit', saved.id);
           void communityApi.track('academic_credit_submitted', 'academic_credit', saved.id, {
             properties: { target_type: currentData.current.achievement_type || 'victory' }
           }).catch(() => undefined);
@@ -194,7 +201,7 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
         <label className="ac-check"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} required />Я прочитал(а) правила семестра и предупреждение об ограничениях отдельных предметов и преподавателей.</label>
         {pendingFiles.some(file => file.status === 'error') && <Notice error>Чтобы отправить заявку, повторите загрузку файлов с ошибкой или уберите их из списка. Если выбрали новую копию, уберите старую.</Notice>}
         {action.feedback}
-        <div className="ac-actions"><button disabled={action.busy || !!pendingFiles.length}>Отправить комиссии</button><button disabled={action.busy} type="button" className="ac-secondary" onClick={() => void action.run(async () => { await save(false); }, 'Черновик сохранён')}>Сохранить черновик</button></div>
+        <div className="ac-actions"><button disabled={action.busy || !!pendingFiles.length}>Отправить комиссии</button><button disabled={action.busy} type="button" className="ac-secondary" onClick={() => void action.run(saveDraft, 'Черновик сохранён')}>Сохранить черновик</button></div>
       </section>
     </form>
   </div>;
@@ -213,7 +220,26 @@ export function SubjectForm({ campaign, parent, item, imported = false, trial = 
     setAccepted(false);
   }
   return <div className="ac-form-page ac-application"><header className="ac-application-header"><button className="ac-text-button" onClick={onCancel}>← Назад</button><h1>Выбрать предмет</h1><p>{parent.name} · {parent.data.competition?.name}</p></header>
-    <form className="ac-card ac-form" onSubmit={e => { e.preventDefault(); if (!course) return; void action.run(async () => { const saved = await api<RecordItem>(trial ? '/selection/trial/subjects' : '/subjects?imported=' + imported, { id, parent_id: parent.id, version: item?.version || 0, course_id: course.id, course_version: course.version, accepted_rules_version: campaign.rules_version, accepted_conditions: accepted, evidence, ...(trial && privateCourses.some(c => c.id === course.id) ? { proposed_course: course.data } : {}) }); if (getSessionToken() && !imported) { void communityApi.track('academic_credit_selection_submitted', 'academic_credit', saved.id, { properties: { target_type: trial ? 'trial' : 'subject' } }).catch(() => undefined); } onDone(saved.id); }); }}>
+    <form className="ac-card ac-form" onSubmit={e => {
+      e.preventDefault();
+      if (!course) return;
+      void action.run(async () => {
+        const saved = await api<RecordItem>(trial ? '/selection/trial/subjects' : '/subjects?imported=' + imported, {
+          id, parent_id: parent.id, version: item?.version || 0, course_id: course.id, course_version: course.version,
+          accepted_rules_version: campaign.rules_version, accepted_conditions: accepted, evidence,
+          ...(trial && privateCourses.some(c => c.id === course.id) ? { proposed_course: course.data } : {}),
+        });
+        if (getSessionToken() && !imported) {
+          if (!trial && saved.status === 'review') {
+            void communityApi.track('perezachet_subject_submitted', 'academic_credit', saved.id);
+          }
+          void communityApi.track('academic_credit_selection_submitted', 'academic_credit', saved.id, {
+            properties: { target_type: trial ? 'trial' : 'subject' },
+          }).catch(() => undefined);
+        }
+        onDone(saved.id);
+      });
+    }}>
       {parent.status === 'review' && <Notice>Комиссия рассмотрит предмет после подтверждения достижения</Notice>}
       <CatalogPicker campaign={campaign.id} kind="course" items={available} value={course?.id || ''} loaded={courses.loaded}
         error={courses.error} busy={action.busy} onRetry={courses.refresh} onSelect={selectCourse}

@@ -6,7 +6,7 @@ import secrets
 from time import monotonic
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from bot.settings import Settings
@@ -20,6 +20,7 @@ from community.notifications import CommunityNotificationService
 from community.participation import ParticipationService
 from community.series import SeriesService
 from community.showcase import ShowcaseService
+from community.tracking_outcomes import OutcomeRecorder
 from community.models import AuthenticatedUser
 from community.cms_auth import CmsActor, CmsPermission
 from repositories.community import (
@@ -166,6 +167,16 @@ def get_role_repository(request: Request) -> PostgresRoleRepository:
 
 def get_tracking_repository(request: Request) -> PostgresTrackingRepository:
     return request.app.state.tracking_repository
+
+
+def get_outcome_recorder(request: Request, background_tasks: BackgroundTasks) -> OutcomeRecorder | None:
+    if not get_settings(request).feature_analytics_enabled:
+        return None
+    repository = get_tracking_repository(request)
+    return lambda user_id, event: background_tasks.add_task(repository.record_outcome, user_id, event)
+
+
+TrackOutcome = Annotated[OutcomeRecorder | None, Depends(get_outcome_recorder)]
 
 
 def get_attribution_repository(request: Request) -> PostgresAttributionRepository:

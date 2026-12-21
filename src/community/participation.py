@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 import re
 from typing import Literal, Protocol
@@ -17,6 +18,15 @@ ApplicationStatus = Literal[
 
 class ParticipationError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class ApplicationWithdrawal:
+    community_id: int
+    event_id: int
+    recipients: list[int]
+    is_team: bool
+    changed: bool
 
 
 class Application(BaseModel):
@@ -183,7 +193,7 @@ class ParticipationRepository(Protocol):
 
     async def withdraw(
         self, *, application_id: int, user_id: int
-    ) -> tuple[int, list[int]] | None:
+    ) -> ApplicationWithdrawal | None:
         ...
 
     async def list_user_applications(self, *, user_id: int) -> list[Application]:

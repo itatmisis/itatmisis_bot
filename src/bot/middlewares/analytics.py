@@ -78,9 +78,16 @@ def classify_bot_update(
 
 
 class BotAnalyticsMiddleware(BaseMiddleware):
-    def __init__(self, repository: PostgresTrackingRepository, *, bot_username: str) -> None:
+    def __init__(
+        self,
+        repository: PostgresTrackingRepository,
+        *,
+        bot_username: str = "",
+        track_outcomes: bool = False,
+    ) -> None:
         self.repository = repository
         self.bot_username = bot_username
+        self.track_outcomes = track_outcomes
 
     async def __call__(
         self,
@@ -99,6 +106,12 @@ class BotAnalyticsMiddleware(BaseMiddleware):
         if user is None or classified is None:
             return await handler(event, data)
 
+        outcomes: list[tuple[int, AnalyticsEventCreate]] = []
+        if self.track_outcomes:
+            def enqueue(user_id: int, record: AnalyticsEventCreate) -> None:
+                outcomes.append((user_id, record))
+            data["track_outcome"] = enqueue
+
         started_at = time.monotonic()
         succeeded = False
         try:
@@ -106,10 +119,15 @@ class BotAnalyticsMiddleware(BaseMiddleware):
             succeeded = True
             return result
         finally:
+            latency_ms = max(0, round((time.monotonic() - started_at) * 1000))
+            # One bounded list per update. No detached tasks, extra Telegram
+            # requests or duplicate telegram_update_id on these product events.
+            for user_id, outcome in outcomes:
+                await self.repository.record_outcome(user_id, outcome)
             event_name, action, content_type = classified
             properties: dict[str, Any] = {
                 "result": "success" if succeeded else "failure",
-                "latency_ms": max(0, round((time.monotonic() - started_at) * 1000)),
+                "latency_ms": latency_ms,
             }
             if content_type:
                 properties["content_type"] = normalize_bot_action(content_type)

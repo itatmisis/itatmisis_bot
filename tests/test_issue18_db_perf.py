@@ -494,7 +494,7 @@ class TestParticipationLockOrderingAndBatching(unittest.IsolatedAsyncioTestCase)
             if "SELECT event_id, team_id" in query:
                 return {"event_id": 7, "team_id": 55}
             if "FOR UPDATE OF application" in query:
-                return {"event_id": 7, "team_id": 55, "status": "approved"}
+                return {"community_id": 1, "event_id": 7, "team_id": 55, "application_type": "team", "status": "approved"}
             return None
 
         def fetchval(query: str, args: tuple[Any, ...]) -> Any:
@@ -516,7 +516,9 @@ class TestParticipationLockOrderingAndBatching(unittest.IsolatedAsyncioTestCase)
 
         result = await repo.withdraw(application_id=10, user_id=201)
 
-        self.assertEqual(result, (7, [201, 202]))
+        assert result is not None
+        self.assertEqual((result.event_id, result.recipients), (7, [201, 202]))
+        self.assertTrue(result.is_team and result.changed)
         self.assertEqual(
             _extract_for_update_tables(conn.queries),
             ["events", "event_teams", "event_applications"],

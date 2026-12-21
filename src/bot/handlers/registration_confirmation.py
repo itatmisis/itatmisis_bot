@@ -7,6 +7,7 @@ from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, Message
 
+from community.tracking_outcomes import OutcomeRecorder, application_withdrawn
 from community.notifications import CommunityNotificationService
 from community.registration_confirmations import (
     CALLBACK_PREFIX, CONFIRMATION_PREFIX, REMINDER_REQUEST_ID, REQUEST_ID,
@@ -23,6 +24,7 @@ async def answer_registration_confirmation(
     callback: CallbackQuery,
     registration_confirmations: PostgresRegistrationConfirmations,
     registration_confirmation_notifications: CommunityNotificationService,
+    track_outcome: OutcomeRecorder | None = None,
 ) -> None:
     parts = (callback.data or "").split(":")
     if (
@@ -61,6 +63,7 @@ async def answer_registration_confirmation(
     if result is None:
         await callback.answer("Запрос уже неактуален. Проверьте регистрацию в ITAM Community.", show_alert=True)
         return
+    application_withdrawn(track_outcome, user_id, result.withdrawal, "bot")
     synced = True
     if result.withdrawal_recipients:
         try:

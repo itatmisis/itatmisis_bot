@@ -70,9 +70,24 @@ SESSION_SELECT = """
 """
 
 
+# Bound parameters: $2 is the attendee (NULL when analytics is off). Membership
+# uses the same active statuses as registration and includes a team's non-captains.
+_ACTIVE_APPLICATION = """
+    CASE WHEN $2::bigint IS NULL THEN false ELSE EXISTS (
+        SELECT 1 FROM event_applications a
+        WHERE a.event_id = event.id AND a.status IN ('submitted', 'approved', 'waitlisted')
+          AND (a.user_id = $2 OR EXISTS (
+              SELECT 1 FROM event_team_members m
+              WHERE m.team_id = a.team_id AND m.user_id = $2
+          ))
+    ) END AS has_active_application
+"""
+
+
 class PostgresAttendanceRepository:
-    def __init__(self, pool: asyncpg.Pool) -> None:
+    def __init__(self, pool: asyncpg.Pool, *, track_outcomes: bool = False) -> None:
         self.pool = pool
+        self.track_outcomes = track_outcomes
 
 
     async def list_scheduled_checkins(self, occurrence_id: int) -> list[ScheduledCheckin]:
@@ -449,11 +464,11 @@ class PostgresAttendanceRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 session = await connection.fetchrow(
-                    """
+                    f"""
                     SELECT
                         session.*,
-                        event.id AS event_id,
-                        event.campaign_id,
+                        event.id AS event_id, event.community_id,
+                        {_ACTIVE_APPLICATION}, event.campaign_id,
                         event.hidden_from_public, event.status AS event_status, occurrence.status AS occurrence_status,
                         CASE
                             WHEN event.campaign_id IS NULL
@@ -469,7 +484,7 @@ class PostgresAttendanceRepository:
                     WHERE session.id = $1
                     FOR SHARE OF session
                     """,
-                    payload.session_id,
+                    payload.session_id, user_id if self.track_outcomes else None,
                 )
                 if session is None:
                     raise AttendanceNotFound("attendance session not found")
@@ -501,6 +516,9 @@ class PostgresAttendanceRepository:
                     base_points=session["base_points"],
                 )
 
+                if self.track_outcomes:
+                    result.tracking_community_id = session["community_id"]
+                    result.has_active_application = session["has_active_application"]
                 if session["schedule_key"] is None:
                     return result
                 marked_at = await connection.fetchval("""
@@ -526,11 +544,11 @@ class PostgresAttendanceRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 occurrence = await connection.fetchrow(
-                    """
+                    f"""
                     SELECT
                         occurrence.id,
-                        event.id AS event_id,
-                        event.campaign_id,
+                        event.id AS event_id, event.community_id,
+                        {_ACTIVE_APPLICATION}, event.campaign_id,
                         CASE
                             WHEN event.campaign_id IS NULL
                               OR campaign.status IN ('published', 'active')
@@ -545,11 +563,11 @@ class PostgresAttendanceRepository:
                       AND event.status IN ('published', 'archived')
                     FOR UPDATE OF occurrence, event
                     """,
-                    occurrence_id,
+                    occurrence_id, user_id if self.track_outcomes else None,
                 )
                 if occurrence is None:
                     raise AttendanceNotFound("occurrence not found")
-                return await self._insert_attendance(
+                result = await self._insert_attendance(
                     connection,
                     occurrence_id=occurrence_id,
                     user_id=user_id,
@@ -561,6 +579,10 @@ class PostgresAttendanceRepository:
                     campaign_id=occurrence["campaign_id"],
                     base_points=occurrence["base_points"],
                 )
+                if self.track_outcomes:
+                    result.tracking_community_id = occurrence["community_id"]
+                    result.has_active_application = occurrence["has_active_application"]
+                return result
 
     async def _insert_attendance(
         self,

@@ -48,13 +48,10 @@ import type {
 import type { PreparedDownload } from "../downloads";
 import {
   api,
-  apiBase,
   ApiError,
   cachedRequest,
   downloadCsv,
-  getSessionToken,
   request,
-  requestHeaders,
 } from "../api";
 
 export { ApiError };
@@ -213,18 +210,13 @@ export const adminApi = {
     campaignId?: number,
     filters: Record<string, string | number | undefined> = {}
   ) => {
-    const headers = requestHeaders();
-    const token = getSessionToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
     const params = new URLSearchParams();
     if (campaignId) params.set("campaign_id", String(campaignId));
     Object.entries(filters).forEach(([key, value]) => {
       if (value !== undefined && value !== "") params.set(key, String(value));
     });
     const query = params.size ? `?${params}` : "";
-    const response = await fetch(`${apiBase}/api/v1/admin/analytics/events.csv${query}`, { headers });
-    if (!response.ok) throw new ApiError("Не удалось выгрузить CSV", response.status);
-    return response.blob();
+    return downloadCsv(`/api/v1/admin/analytics/events.csv${query}`, "Не удалось выгрузить CSV");
   },
   openAttendanceSession: (occurrenceId: number) =>
     request<AttendanceSession>(`/api/v1/admin/occurrences/${occurrenceId}/attendance-sessions`, {
@@ -494,15 +486,10 @@ export const adminApi = {
       body: JSON.stringify({ note })
     }),
   roleExport: async (scopeType?: string, scopeId?: number) => {
-    const headers = requestHeaders();
-    const token = getSessionToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
     const params = new URLSearchParams();
     if (scopeType) params.set("scope_type", scopeType);
     if (scopeId) params.set("scope_id", String(scopeId));
-    const response = await fetch(`${apiBase}/api/v1/admin/roles/export.csv${params.size ? `?${params}` : ""}`, { headers });
-    if (!response.ok) throw new ApiError("Не удалось выгрузить роли", response.status);
-    return response.blob();
+    return downloadCsv(`/api/v1/admin/roles/export.csv${params.size ? `?${params}` : ""}`, "Не удалось выгрузить роли");
   },
   coworkingState: () =>
     request<CoworkingAdminState>("/api/v1/admin/coworking"),

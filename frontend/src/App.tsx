@@ -514,6 +514,18 @@ function MiniApp() {
     }, tg);
   }, [creditOpen, knowledgeDetailOpen, selectedEvent, tab, tg]);
 
+  const lastTrackedCredit = useRef<typeof creditOpen>(false);
+  useEffect(() => {
+    if (CMS_PORTAL_MODE || loading || reauthRequired || consentRequired ||
+        !user?.personal_data_consent.accepted || !user.profile.public_profile_decided) return;
+    if (lastTrackedCredit.current === creditOpen) return;
+    lastTrackedCredit.current = creditOpen;
+    if (creditOpen && creditOpen !== "trial") {
+      void api.track("perezachet_opened", "academic_credit");
+    }
+  }, [creditOpen, loading, reauthRequired, consentRequired,
+      user?.personal_data_consent.accepted, user?.profile.public_profile_decided]);
+
   if (loading) return <main className="state-screen state-screen--loading"><div className="brand-lockup"><BrandLogo /></div><LoadingState label="Собираем твой ITAM…" /></main>;
   const closeExpiredSession = () => {
     hapticImpact("light");
@@ -532,6 +544,9 @@ function MiniApp() {
             setApplicationsByEvent(Object.fromEntries(session.applications.map((item) => [item.event_id, item])));
             setConsentRequired(false);
             void api.track("consent_accepted", "privacy_consent", undefined, { properties: { result: "accepted" } }).catch(() => undefined);
+            if (session.user.profile.public_profile_decided) {
+              trackConsentCompleted(session.user.personal_data_consent, session.user.profile);
+            }
             if (session.bootstrap_errors.includes("events")) setError("Не удалось загрузить афишу. Проверь соединение и попробуй обновить приложение.");
             return;
           }
@@ -539,6 +554,7 @@ function MiniApp() {
           setUser((current) => current ? { ...current, personal_data_consent: consent } : current);
           setConsentRequired(false);
           void api.track("consent_accepted", "privacy_consent", undefined, { properties: { result: "accepted" } }).catch(() => undefined);
+          if (user.profile.public_profile_decided) trackConsentCompleted(consent, user.profile);
           const [eventResult, applicationResult] = await Promise.allSettled([
             within(api.events()),
             within(api.applications())
@@ -556,7 +572,10 @@ function MiniApp() {
   }
   if (!user) return <main className="state-screen"><div className="state-screen__icon"><Icon name="lock" size={28} /></div><strong>{CMS_PORTAL_MODE ? "Не удалось открыть управление" : "Не удалось открыть Mini App"}</strong><span>{error}</span><button className="secondary secondary--fit" type="button" onClick={retryBoot}>Повторить</button></main>;
   if (CMS_PORTAL_MODE) return <main className="cms-portal-shell"><ChunkErrorBoundary section="cms_admin" title="Не удалось загрузить управление"><Suspense fallback={<LoadingState label="Загружаем управление…" />}><CmsAdminReady user={user} /></Suspense></ChunkErrorBoundary></main>;
-  if (!user.profile.public_profile_decided) return <VisibilityGate user={user} onComplete={(profile) => setUser((current) => current ? { ...current, profile } : current)} />;
+  if (!user.profile.public_profile_decided) return <VisibilityGate user={user} onComplete={(profile) => {
+    setUser((current) => current ? { ...current, profile } : current);
+    trackConsentCompleted(user.personal_data_consent, profile);
+  }} />;
 
   const openCredit = (mode: false | "list" | "new" | "trial", source: "today" | "profile") => {
     if (mode) {
@@ -673,6 +692,16 @@ function MiniApp() {
       )}
     </div>
   );
+}
+
+function trackConsentCompleted(
+  consent: User["personal_data_consent"],
+  profile: User["profile"],
+) {
+  if (!consent.accepted || !profile.public_profile_decided) return;
+  void api.track("consent_completed", "privacy_consent", undefined, {
+    properties: { accepted: consent.accepted, profile_visible: profile.public_profile },
+  });
 }
 
 function App() {

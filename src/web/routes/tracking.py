@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from bot.settings import Settings
-from community.tracking import AnalyticsEventCreate, UnknownAnalyticsEventError
+from community.tracking import AnalyticsEventCreate, SERVER_OUTCOME_EVENTS, UnknownAnalyticsEventError
 from repositories.community import PostgresTrackingRepository
 from web.dependencies import CurrentUser, get_settings, get_tracking_repository
 
@@ -27,9 +27,9 @@ async def record_event(
 ) -> None:
     if not settings.feature_analytics_enabled:
         return
-    # Submission is recorded in the request transaction. Older cached clients
-    # may still send this event afterwards; do not count it twice.
-    if payload.event_name == "mentorship_requested":
+    # These outcomes are recorded by their authoritative server paths. Ignore
+    # client copies rather than double-counting or accepting a forged success.
+    if payload.event_name == "mentorship_requested" or payload.event_name in SERVER_OUTCOME_EVENTS:
         return
     try:
         await repository.record(user_id=user.id, event=payload)

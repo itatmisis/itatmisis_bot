@@ -201,7 +201,7 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         dp["short_link_redis"] = storage.redis
         dp["photo_checkin_service"] = PhotoCheckinService(
             AttendanceService(
-                PostgresAttendanceRepository(pg_pool),
+                PostgresAttendanceRepository(pg_pool, track_outcomes=settings.feature_analytics_enabled),
                 audit_service,
                 QrChallengeSigner(settings.secret, settings.qr_challenge_ttl_seconds,
                                   settings.qr_challenge_grace_seconds),
@@ -261,7 +261,11 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         # Update-level gates render translated prompts before event dispatch.
         dp.update.outer_middleware(locale)
         dp.update.outer_middleware(
-            BotAnalyticsMiddleware(tracking_repo, bot_username=settings.bot_name)
+            BotAnalyticsMiddleware(
+                tracking_repo,
+                bot_username=settings.bot_name,
+                track_outcomes=settings.feature_analytics_enabled,
+            )
         )
         dp.update.outer_middleware(
             ProfileVisibilityGateMiddleware(community_profile_repo)

@@ -7,6 +7,7 @@ from aiogram.types import Message
 from aiogram.utils.i18n import gettext as _
 
 from community.attendance import AttendanceError, QrChallengeError
+from community.tracking_outcomes import OutcomeRecorder, checkin_succeeded
 from services.photo_checkin import PhotoCheckinError, PhotoCheckinService
 
 from .profile_states import ProfileForm
@@ -31,7 +32,8 @@ ERROR_MESSAGES = {
     F.photo | F.document.mime_type.in_({"image/jpeg", "image/png", "image/webp"}),
 )
 async def photo_checkin_handler(
-    message: Message, bot: Bot, photo_checkin_service: PhotoCheckinService
+    message: Message, bot: Bot, photo_checkin_service: PhotoCheckinService,
+    track_outcome: OutcomeRecorder | None = None,
 ) -> None:
     if message.from_user is None or message.from_user.is_bot:
         return
@@ -63,6 +65,7 @@ async def photo_checkin_handler(
         log.warning("photo_checkin_failed error_type=%s", type(error).__name__)
         text = "Не удалось подтвердить чекин. Попробуй еще раз: повторно баллы не начислятся"
     else:
+        checkin_succeeded(track_outcome, result, "bot_photo")
         text = (
             "Ты уже отмечен по этому QR-коду"
             if result.already_checked_in

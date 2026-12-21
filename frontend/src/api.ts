@@ -25,6 +25,7 @@ import type {
   Series,
 } from "./types";
 import type { PreparedDownload } from "./downloads";
+import { adminActionErrorProperties } from "./admin/errorTelemetry";
 
 export type CacheInvalidationMode = "invalidate" | "clear";
 export type CacheInvalidator = (mode: CacheInvalidationMode) => void;
@@ -91,12 +92,31 @@ export interface BootstrapSession {
   bootstrap_errors: string[];
 }
 
+function reportAdminActionError(path: string, status: number | null): void {
+  const properties = adminActionErrorProperties(path, status);
+  if (properties) void api.track("admin_action_error", undefined, undefined, { properties });
+}
+
+async function trackedFetch(path: string, options: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${path}`, options);
+  } catch (error) {
+    const aborted = options.signal?.aborted ||
+      (error instanceof Error && error.name === "AbortError");
+    if (!aborted) reportAdminActionError(path, null);
+    throw error;
+  }
+  if (!response.ok) reportAdminActionError(path, response.status);
+  return response;
+}
+
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method ?? "GET").toUpperCase();
   const headers = requestHeaders(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${apiBase}${path}`, { ...options, headers });
+  const response = await trackedFetch(path, { ...options, headers });
   if (!response.ok) {
     let message = `Ошибка ${response.status}`;
     let code: string | undefined;
@@ -137,7 +157,7 @@ async function checkInRequest(checkInToken: string): Promise<AttendanceResult> {
 export async function downloadCsv(path: string, errorMessage: string): Promise<Blob> {
   const headers = requestHeaders();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(`${apiBase}${path}`, { headers });
+  const response = await trackedFetch(path, { headers });
   if (!response.ok) throw new ApiError(errorMessage, response.status);
   return response.blob();
 }

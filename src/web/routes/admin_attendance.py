@@ -27,7 +27,8 @@ from community.attendance import (
     QrChallenge,
     UserLookup,
 )
-from web.dependencies import CurrentUser, get_attendance_service, get_settings
+from community.tracking_outcomes import checkin_succeeded
+from web.dependencies import CurrentUser, TrackOutcome, get_attendance_service, get_settings
 from web.routes.admin_analytics import csv_cell
 
 
@@ -287,6 +288,7 @@ async def manual_check_in(
     occurrence_id: int,
     payload: ManualCheckInRequest,
     user: CurrentUser,
+    track_outcome: TrackOutcome,
     service: Annotated[AttendanceService, Depends(get_attendance_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AttendanceResult:
@@ -294,11 +296,13 @@ async def manual_check_in(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disabled")
     await require_occurrence_permission(occurrence_id, user, service)
     try:
-        return await service.manual_check_in(
+        result = await service.manual_check_in(
             occurrence_id,
             user_id=payload.user_id,
             actor_id=user.id,
         )
+        checkin_succeeded(track_outcome, result, "manual")
+        return result
     except AttendanceNotFound as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)

@@ -8,9 +8,11 @@ from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_va
 from community.feedback import FeedbackType
 
 
+from community.admin_telemetry import validate_admin_action_error
+
+
 ACLOGIN_ACTION_PREFIX = "aclogin:"
 REDACTED_ACLOGIN_ACTION = f"{ACLOGIN_ACTION_PREFIX}<redacted>"
-
 
 # Only commands actually handled by this bot (including its short-link router).
 TRACKED_BOT_COMMANDS = frozenset({
@@ -27,8 +29,18 @@ def canonical_button_action(action: str) -> str:
     return REGCONF_KEY.sub("regconf:id:", action)
 
 
+CREDIT_FUNNEL_EVENTS = frozenset({
+    "perezachet_opened", "perezachet_draft_saved", "perezachet_submitted",
+    "perezachet_subject_submitted",
+})
+SERVER_OUTCOME_EVENTS = frozenset({"checkin_succeeded", "application_withdrawn"})
+
 ANALYTICS_EVENT_NAMES = frozenset(
     {
+        *CREDIT_FUNNEL_EVENTS,
+        *SERVER_OUTCOME_EVENTS,
+        "consent_completed",
+        "admin_action_error",
         "mini_app_opened",
         "tab_opened",
         "event_opened",
@@ -167,6 +179,39 @@ class AnalyticsEventCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_properties(self) -> "AnalyticsEventCreate":
+        # New product events have closed, typed contracts. Do not allow arbitrary
+        # properties on unrelated legacy events, especially path-shaped strings.
+        props = self.properties
+        if self.event_name in CREDIT_FUNNEL_EVENTS:
+            if props:
+                raise ValueError("credit funnel events do not accept properties")
+            return self
+        if self.event_name == "consent_completed":
+            if props.keys() != {"accepted", "profile_visible"} or not all(
+                type(value) is bool for value in props.values()
+            ):
+                raise ValueError("consent completion requires two boolean decisions")
+            return self
+        if self.event_name == "checkin_succeeded":
+            if (props.keys() != {"channel", "has_active_application"}
+                    or props["channel"] not in ("mini_app_qr", "bot_photo", "manual")
+                    or type(props["has_active_application"]) is not bool):
+                raise ValueError("invalid check-in outcome")
+            return self
+        if self.event_name == "application_withdrawn":
+            if (props.keys() != {"event_id", "is_team"} or type(props["is_team"]) is not bool
+                    or type(props["event_id"]) is not int or props["event_id"] <= 0):
+                raise ValueError("invalid withdrawal outcome")
+            return self
+        if self.event_name == "admin_action_error":
+            validate_admin_action_error(props)
+            if any(getattr(self, name) is not None for name in (
+                "action", "entity_type", "entity_id", "source", "medium",
+                "attribution_campaign", "content", "delivery_id", "campaign_id",
+                "occurrence_id", "series_id", "club_id", "article_id", "telegram_update_id",
+            )) or self.surface != "mini_app":
+                raise ValueError("admin errors accept only their safe property contract")
+            return self
         if len(self.properties) > 12:
             raise ValueError("too many analytics properties")
         unknown = set(self.properties) - ALLOWED_PROPERTIES
