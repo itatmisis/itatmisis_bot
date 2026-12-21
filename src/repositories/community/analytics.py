@@ -368,15 +368,12 @@ class PostgresAnalyticsRepository:
                 JOIN selected_occurrences AS occurrence
                   ON occurrence.id = plan.occurrence_id
             ), applications AS (
-                SELECT DISTINCT application.user_id
+                -- Keep event identity until check-ins are matched; both public
+                -- denominators remain distinct people in the selected scope.
+                SELECT application.event_id, application.user_id, application.status
                 FROM event_applications AS application
                 JOIN selected_events AS event ON event.id = application.event_id
                 WHERE application.status <> 'withdrawn'
-            ), approved AS (
-                SELECT DISTINCT application.user_id
-                FROM event_applications AS application
-                JOIN selected_events AS event ON event.id = application.event_id
-                WHERE application.status = 'approved'
             ), attendance AS (
                 SELECT attendance.user_id, attendance.occurrence_id,
                        attendance.checked_in_at, occurrence.event_id
@@ -384,6 +381,10 @@ class PostgresAnalyticsRepository:
                 JOIN selected_occurrences AS occurrence
                   ON occurrence.id = attendance.occurrence_id
                 WHERE attendance.status = 'confirmed'
+            ), attended_applications AS (
+                SELECT DISTINCT application.user_id, application.status
+                FROM applications AS application
+                JOIN attendance USING (event_id, user_id)
             ), active AS (
                 SELECT user_id FROM plans
                 UNION SELECT user_id FROM applications
@@ -458,8 +459,12 @@ class PostgresAnalyticsRepository:
                 (SELECT count(*) FROM telegram_users)::integer AS known_users,
                 (SELECT count(*) FROM active)::integer AS active_users,
                 (SELECT count(*) FROM plans)::integer AS planned,
-                (SELECT count(*) FROM applications)::integer AS applications,
-                (SELECT count(*) FROM approved)::integer AS approved,
+                (SELECT count(DISTINCT user_id) FROM applications)::integer AS applications,
+                (SELECT count(DISTINCT user_id) FROM applications
+                 WHERE status = 'approved')::integer AS approved,
+                (SELECT count(DISTINCT user_id) FROM attended_applications)::integer AS applicants_attended,
+                (SELECT count(DISTINCT user_id) FROM attended_applications
+                 WHERE status = 'approved')::integer AS approved_attended,
                 (SELECT count(DISTINCT user_id) FROM attendance)::integer AS attended,
                 (SELECT COALESCE(sum(points.delta), 0) FROM points_ledger AS points
                  JOIN selected_events AS event ON event.id = points.event_id)::integer AS awarded_points,
@@ -805,16 +810,23 @@ class PostgresAnalyticsRepository:
         values = dict(totals)
         meaningful = values.pop("meaningful_next_steps")
         planned = values["planned"]
+        applications = values["applications"]
         approved = values["approved"]
+        applicants_attended = values.pop("applicants_attended")
+        approved_attended = values.pop("approved_attended")
         attended = values["attended"]
         views = values["event_views"]
         return AnalyticsSummary(
             campaign_id=campaign_id,
             **values,
             plan_to_attendance_percent=(round(attended * 100 / planned, 1) if planned else None),
-            application_to_attendance_percent=(round(attended * 100 / approved, 1) if approved else None),
+            application_to_attendance_percent=(
+                round(applicants_attended * 100 / applications, 1) if applications else None
+            ),
             view_to_plan_percent=(round(planned * 100 / views, 1) if views else None),
-            confirmed_to_attendance_percent=(round(attended * 100 / approved, 1) if approved else None),
+            confirmed_to_attendance_percent=(
+                round(approved_attended * 100 / approved, 1) if approved else None
+            ),
             festival_to_semester_14d_percent=(
                 round(meaningful * 100 / attended, 1)
                 if campaign_id is not None and attended

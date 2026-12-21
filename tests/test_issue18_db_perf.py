@@ -1671,6 +1671,8 @@ class TestAnalyticsSummaryNoCartesianFanOut(unittest.IsolatedAsyncioTestCase):
                 "spontaneous_attendance": 1,
                 "checkin_attempts": 6,
                 "checkin_failures": 1,
+                "applicants_attended": 4,
+                "approved_attended": 2,
                 "meaningful_next_steps": 2,
                 "freshness_at": None,
             }
@@ -1704,6 +1706,8 @@ class TestAnalyticsSummaryNoCartesianFanOut(unittest.IsolatedAsyncioTestCase):
 
         summary = await repo.summary(community_id=1, campaign_id=7)
 
+        self.assertEqual(summary.application_to_attendance_percent, 50.0)
+        self.assertEqual(summary.confirmed_to_attendance_percent, 33.3)
         self.assertEqual(len(summary.events), 1)
         metric = summary.events[0]
         self.assertEqual(metric.event_id, 42)

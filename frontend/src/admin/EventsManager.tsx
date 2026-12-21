@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { adminApi as api } from "./api";
-import { compareAdminEvents, isCurrentEvent, type EventSortOrder } from "../eventSchedule";
+import { compareAdminEvents, matchesAdminPeriod, type AdminEventPeriod, type EventSortOrder } from "../eventSchedule";
 import { EventPlansDialog } from "../EventPlansDialog";
 import type { AttributionCatalog, BroadcastPreview, Campaign, EventSummary, Series } from "../types";
 import { BrandLogo, EmptyState, formatDateTime, Icon, SectionHeading, StatusPill, statusLabels, statusTone } from "../ui";
@@ -77,9 +77,8 @@ export function EventsManager({
   >("all");
   const [queryFilter, setQueryFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [scheduleFilter, setScheduleFilter] = useState<
-    "all" | "upcoming" | "past" | "undated"
-  >("all");
+  const defaultPeriod = archiveMode ? "all" : "active";
+  const [scheduleFilter, setScheduleFilter] = useState<AdminEventPeriod>(defaultPeriod);
   const [campaignFilter, setCampaignFilter] = useState("");
   const [eventTypeFilter, setEventTypeFilter] = useState("");
   const [sortOrder, setSortOrder] = useState<EventSortOrder>("upcoming_first");
@@ -157,20 +156,7 @@ export function EventsManager({
     if (eventTypeFilter && item.event_type !== eventTypeFilter) return false;
     if (campaignFilter && item.campaign_id !== Number(campaignFilter))
       return false;
-    const startsAt = item.next_occurrence
-      ? new Date(item.next_occurrence.starts_at).getTime()
-      : undefined;
-    if (scheduleFilter === "undated" && startsAt !== undefined) return false;
-    if (
-      scheduleFilter === "upcoming" &&
-      !isCurrentEvent(item)
-    )
-      return false;
-    if (
-      scheduleFilter === "past" &&
-      (startsAt === undefined || isCurrentEvent(item))
-    )
-      return false;
+    if (!matchesAdminPeriod(item, scheduleFilter)) return false;
     if (originFilter && item.attribution.activity_origin !== originFilter)
       return false;
     if (
@@ -221,7 +207,7 @@ export function EventsManager({
     setQueryFilter("");
     setVisibilityFilter("all");
     setStatusFilter("");
-    setScheduleFilter("all");
+    setScheduleFilter(defaultPeriod);
     setCampaignFilter("");
     setEventTypeFilter("");
     setOriginFilter("");
@@ -611,17 +597,12 @@ export function EventsManager({
           <select
             value={scheduleFilter}
             onChange={(event) =>
-              setScheduleFilter(
-                event.target.value as
-                  | "all"
-                  | "upcoming"
-                  | "past"
-                  | "undated",
-              )
+              setScheduleFilter(event.target.value as AdminEventPeriod)
             }
           >
+            {!archiveMode && <option value="active">Актуальные и черновики без даты</option>}
             <option value="all">Все даты</option>
-            <option value="upcoming">Предстоящие</option>
+            <option value="upcoming">Идут сейчас и предстоящие</option>
             <option value="past">Прошедшие</option>
             <option value="undated">Без даты</option>
           </select>
@@ -1298,7 +1279,9 @@ export function EventsManager({
         <EmptyState
           icon="search"
           title="По фильтрам ничего не найдено"
-          text="Измените параметры поиска или сбросьте фильтры"
+          text={scheduleFilter === "active"
+            ? "Чтобы увидеть прошедшие события, выберите «Все даты» в фильтре «Период»."
+            : "Измените параметры поиска или сбросьте фильтры"}
         />
       )}
     </>

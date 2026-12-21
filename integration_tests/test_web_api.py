@@ -702,6 +702,66 @@ class WebApiIntegrationTests(unittest.TestCase):
             self.assertEqual(analytics.status_code, 200, analytics.text)
             self.assertEqual(analytics.json()["attended"], 1)
 
+    def test_analytics_conversions_match_people_on_the_same_event(self) -> None:
+        owner = 2_000_000_000 + secrets.randbelow(100_000_000)
+        suffix = secrets.token_hex(5)
+        app = create_app(settings=self._build_settings(owner_id=owner))
+        with TestClient(app) as client:
+            headers, _ = self._login(client, owner)
+            campaign, event, first = self._create_campaign_and_event(
+                client, headers, suffix=suffix, starts_at=datetime.now(UTC) + timedelta(days=2),
+            )
+            path = f"/api/v1/admin/analytics/summary?campaign_id={campaign}"
+            empty = client.get(path, headers=headers)
+            self.assertEqual(empty.status_code, 200, empty.text)
+            self.assertIsNone(empty.json()["application_to_attendance_percent"])
+            self.assertIsNone(empty.json()["confirmed_to_attendance_percent"])
+
+            async def seed() -> None:
+                async with app.state.pool.acquire() as db, db.transaction():
+                    second_event = await db.fetchval(
+                        """INSERT INTO events (community_id, campaign_id, slug, title)
+                           VALUES (1, $1, $2, 'Other workshop') RETURNING id""",
+                        campaign, "other-" + suffix,
+                    )
+
+                    async def slot(event_id):
+                        return await db.fetchval(
+                            """INSERT INTO event_occurrences (event_id, starts_at, ends_at)
+                               VALUES ($1, now(), now() + interval '1 hour') RETURNING id""", event_id,
+                        )
+
+                    again, other = await slot(event), await slot(second_event)
+                    await db.executemany(
+                        "INSERT INTO telegram_users (id, first_name) VALUES ($1, 'QA')",
+                        [(owner + i,) for i in range(1, 7)],
+                    )
+                    await db.executemany(
+                        "INSERT INTO event_applications (user_id,event_id,status) VALUES ($1,$2,$3)",
+                        [(owner + i, event_id, status) for i, event_id, status in (
+                            (1, event, "approved"), (1, second_event, "approved"),
+                            (2, event, "submitted"), (2, second_event, "approved"),
+                            (3, event, "approved"), (4, event, "waitlisted"), (5, event, "withdrawn"),
+                        )],
+                    )
+                    await db.executemany(
+                        """INSERT INTO attendance_records (user_id, occurrence_id, status, source)
+                           VALUES ($1, $2, $3, 'manual')""",
+                        [(owner + i, occurrence, status) for i, occurrence, status in (
+                            (1, first, "confirmed"), (1, again, "confirmed"), (2, first, "confirmed"),
+                            (3, other, "confirmed"), (4, first, "revoked"),
+                            (5, first, "confirmed"), (6, first, "confirmed"),
+                        )],
+                    )
+
+            client.portal.call(seed)
+            response = client.get(path, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            self.assertEqual((data["applications"], data["approved"], data["attended"]), (4, 3, 5))
+            self.assertEqual(data["application_to_attendance_percent"], 50.0)  # 2 of 4
+            self.assertEqual(data["confirmed_to_attendance_percent"], 33.3)  # 1 of 3
+
     def test_broadcast_preflight_test_groups_idempotency_and_cancellation(self) -> None:
         user_id = 830_000_000 + secrets.randbelow(10_000_000)
         second_user_id = user_id + 1
