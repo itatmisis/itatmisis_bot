@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from services.audit import AdminAuditService
 from community.attribution import ActivityAttribution, AttributionFields, ActivityOrigin
@@ -13,9 +13,18 @@ from community.attribution import ActivityAttribution, AttributionFields, Activi
 EventStatus = Literal["draft", "published", "cancelled", "archived"]
 OccurrenceStatus = Literal["scheduled", "moved", "cancelled", "completed"]
 ParticipationPolicy = Literal["open", "application", "limited"]
+EventType = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 CapacityUnit = Literal["people", "teams"]
 ApplicationFieldType = Literal["text", "textarea", "email", "select", "team_select"]
 ApplicationFieldPrefill = Literal["none", "full_name", "telegram", "educational_group"]
+
+
+def validate_moderation(policy: ParticipationPolicy, approval_required: bool) -> None:
+    if policy == "application" and not approval_required:
+        raise ValueError("application events require approval")
+    if policy == "open" and approval_required:
+        raise ValueError("open events cannot require approval")
+    # Limited events may use either manual review or automatic allocation.
 
 
 class EventDeletionBlocked(ValueError):
@@ -106,6 +115,8 @@ class OccurrenceUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_change(self) -> "OccurrenceUpdate":
+        if "status" in self.model_fields_set and self.status is None:
+            raise ValueError("occurrence status cannot be null")
         if (self.starts_at is None) != (self.ends_at is None):
             raise ValueError("starts_at and ends_at must be changed together")
         if self.starts_at is not None:
@@ -118,6 +129,8 @@ class OccurrenceUpdate(BaseModel):
 
 
 class EventCreate(AttributionFields):
+    # Creation is draft-only. Do not silently ignore a requested terminal status.
+    status: Literal["draft"] = "draft"
     community_id: int = Field(gt=0)
     campaign_id: int | None = Field(default=None, gt=0)
     series_id: int | None = Field(default=None, gt=0)
@@ -126,7 +139,7 @@ class EventCreate(AttributionFields):
     summary: str = Field(default="", max_length=500)
     description: str = Field(default="", max_length=20_000)
     cover_image_url: str | None = Field(default=None, max_length=2048)
-    event_type: str = Field(default="event", max_length=64)
+    event_type: EventType = "event"
     participation_policy: ParticipationPolicy = "open"
     capacity: int | None = Field(default=None, gt=0)
     capacity_unit: CapacityUnit = "people"
@@ -153,14 +166,13 @@ class EventCreate(AttributionFields):
 
     @model_validator(mode="after")
     def validate_policy(self) -> "EventCreate":
+        if self.participation_policy == "application" and "approval_required" not in self.model_fields_set:
+            self.approval_required = True
+        validate_moderation(self.participation_policy, self.approval_required)
         if self.participation_policy == "open":
             if self.application_form:
                 raise ValueError("open events cannot have an application form")
-            if (
-                self.approval_required
-                or self.team_registration_enabled
-                or self.waitlist_enabled
-            ):
+            if self.team_registration_enabled or self.waitlist_enabled:
                 raise ValueError(
                     "open events cannot require approval, teams, or waitlist"
                 )
@@ -180,7 +192,7 @@ class EventUpdate(BaseModel):
     summary: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=20_000)
     cover_image_url: str | None = Field(default=None, max_length=2048)
-    event_type: str | None = Field(default=None, min_length=1, max_length=64)
+    event_type: EventType | None = None
     participation_policy: ParticipationPolicy | None = None
     capacity: int | None = Field(default=None, gt=0)
     capacity_unit: CapacityUnit | None = None
@@ -210,6 +222,13 @@ class EventUpdate(BaseModel):
     _application_form_is_valid = field_validator("application_form")(
         validate_application_form
     )
+
+    @field_validator("event_type", "status", "participation_policy", "approval_required", "registration_open")
+    @classmethod
+    def reject_explicit_null(cls, value: str | bool | None) -> str | bool:
+        if value is None:
+            raise ValueError("field cannot be null; omit it to keep the current value")
+        return value
 
 
 class OccurrenceView(BaseModel):
@@ -464,6 +483,8 @@ class EventService:
             if payload.application_form is not None
             else current.application_form
         )
+        if {"participation_policy", "approval_required"} & payload.model_fields_set:
+            validate_moderation(policy, approval)
         if policy == "open" and application_form:
             raise ValueError("open events cannot have an application form")
         if policy == "open" and (approval or teams or waitlist):

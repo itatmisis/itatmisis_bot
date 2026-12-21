@@ -36,6 +36,7 @@ export function EventCreator({
   const [weeks, setWeeks] = useState(1);
   const [teamRegistration, setTeamRegistration] = useState(false);
   const [approvalRequired, setApprovalRequired] = useState(false);
+  const requiresApproval = policy === "application" || (policy === "limited" && approvalRequired);
   const [waitlistEnabled, setWaitlistEnabled] = useState(false);
   const [applicationForm, setApplicationForm] = useState<
     ApplicationFormField[]
@@ -158,7 +159,7 @@ export function EventCreator({
         participation_policy: policy,
         capacity: policy === "limited" ? capacity : null,
         capacity_unit: policy === "limited" ? capacityUnit : "people",
-        approval_required: policy !== "open" && approvalRequired,
+        approval_required: requiresApproval,
         team_registration_enabled: policy !== "open" && teamRegistration,
         waitlist_enabled: policy !== "open" && waitlistEnabled,
         application_form: policy === "open" ? [] : applicationForm,
@@ -483,7 +484,8 @@ export function EventCreator({
               <label className="checkbox-label">
                 <input
                   type="checkbox"
-                  checked={approvalRequired}
+                  checked={requiresApproval}
+                  disabled={policy === "application"}
                   onChange={(event) =>
                     setApprovalRequired(event.target.checked)
                   }

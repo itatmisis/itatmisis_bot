@@ -259,6 +259,7 @@ export function EventSettingsForm({
   const [teamRegistration, setTeamRegistration] = useState(
     initial.team_registration_enabled,
   );
+  const requiresApproval = policy === "application" || (policy === "limited" && approvalRequired);
   const [waitlistEnabled, setWaitlistEnabled] = useState(
     initial.waitlist_enabled,
   );
@@ -330,10 +331,10 @@ export function EventSettingsForm({
         participation_policy: policy,
         capacity: policy === "limited" ? capacity : null,
         capacity_unit: policy === "limited" ? capacityUnit : "people",
-        approval_required: policy === "open" ? false : approvalRequired,
+        approval_required: requiresApproval,
         team_registration_enabled: policy === "open" ? false : teamRegistration,
         waitlist_enabled: policy === "open" ? false : waitlistEnabled,
-        registration_open: policy === "open" ? true : registrationOpen,
+        registration_open: registrationOpen,
         rejection_message: policy === "open" ? "" : rejectionMessage,
         application_form: policy === "open" ? [] : applicationForm,
         base_points: basePoints,
@@ -614,7 +615,8 @@ export function EventSettingsForm({
               <label className="checkbox-label">
                 <input
                   type="checkbox"
-                  checked={approvalRequired}
+                  checked={requiresApproval}
+                  disabled={policy === "application"}
                   onChange={(event) =>
                     setApprovalRequired(event.target.checked)
                   }

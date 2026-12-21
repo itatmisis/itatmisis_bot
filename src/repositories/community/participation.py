@@ -5,6 +5,7 @@ import json
 import asyncpg
 
 from community.events import ApplicationFormField
+from repositories.community.event_registration import schedule_is_closed
 from community.participation import (
     Application,
     ApplicationStatus,
@@ -45,7 +46,7 @@ class PostgresParticipationRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 event = await self._lock_event(connection, event_id)
-                if not event["registration_open"]:
+                if not event["registration_open"] or await schedule_is_closed(connection, event_id):
                     raise ParticipationError("Регистрация завершена")
                 if event["participation_policy"] == "open":
                     raise ParticipationError(
@@ -87,7 +88,7 @@ class PostgresParticipationRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 event = await self._lock_event(connection, event_id)
-                if not event["registration_open"]:
+                if not event["registration_open"] or await schedule_is_closed(connection, event_id):
                     raise ParticipationError("Регистрация завершена")
                 if not event["team_registration_enabled"]:
                     raise ParticipationError("team registration is not enabled")
@@ -377,7 +378,8 @@ class PostgresParticipationRepository:
         *,
         requested_places: int,
     ) -> ApplicationStatus:
-        if event["approval_required"]:
+        # Historical application events can still have the old false flag.
+        if event["participation_policy"] == "application" or event["approval_required"]:
             return "submitted"
         approved = await self._used_capacity(connection, event)
         requested = 1 if event["capacity_unit"] == "teams" else requested_places
