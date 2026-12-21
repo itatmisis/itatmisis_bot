@@ -685,6 +685,9 @@ export interface EventPlan {
 }
 
 export interface AnalyticsSummary {
+  period: { days: number | "all"; from_at: string; to_at: string };
+  from_at: string;
+  to_at: string;
   known_users: number;
   active_users: number;
   planned: number;

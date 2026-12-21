@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
 
 from community.analytics import (
+    AnalyticsDays,
+    AnalyticsPeriod,
     AnalyticsSummary,
+    MOSCOW,
+    last_report_day,
     ConsultantDashboard,
     ConsultantIncidentWeek,
     ConsultantUsageWeek,
@@ -21,6 +25,7 @@ from community.analytics import (
     UsageFunnelStep,
     UsageTotals,
 )
+from .analytics_scope import EVENT_FACTS, PEOPLE, PRODUCT_EVENT, WINDOW, resolve_period
 from community.tracking import ACLOGIN_ACTION_PREFIX, REDACTED_ACLOGIN_ACTION
 
 
@@ -32,7 +37,7 @@ _PRODUCT_EVENTS_CTE = f"""
                CASE WHEN lower(trim(action)) LIKE '{ACLOGIN_ACTION_PREFIX}%'
                     THEN '{REDACTED_ACLOGIN_ACTION}' ELSE action END AS action
         FROM analytics_events
-        WHERE event_name NOT IN ('mini_app_web_vital', 'mini_app_performance')
+        WHERE {PRODUCT_EVENT}
     )
 """
 
@@ -95,86 +100,68 @@ class PostgresAnalyticsRepository:
         self,
         *,
         community_id: int,
-        days: int,
+        days: AnalyticsDays,
         surface: str | None = None,
+        from_at: datetime | None = None,
+        to_at: datetime | None = None,
     ) -> UsageAnalyticsDashboard:
-        moscow = ZoneInfo("Europe/Moscow")
-        to_at = datetime.now(timezone.utc)
-        local_today = to_at.astimezone(moscow).date()
-        from_at = datetime.combine(
-            local_today - timedelta(days=days - 1),
-            time.min,
-            tzinfo=moscow,
-        ).astimezone(timezone.utc)
-        previous_from_at = from_at - (to_at - from_at)
+        async with self.pool.acquire() as db, db.transaction(
+            isolation="repeatable_read", readonly=True
+        ):
+            period = await resolve_period(
+                db, community_id, None, days, from_at, to_at, surface
+            )
+            return await self._usage(db, community_id, surface, period)
 
-        totals = await self.pool.fetchrow(
+    async def _usage(
+        self,
+        db: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        community_id: int,
+        surface: str | None,
+        period: AnalyticsPeriod,
+    ) -> UsageAnalyticsDashboard:
+        from_at, to_at = period.from_at, period.to_at
+        previous_from_at = from_at - (to_at - from_at)
+        totals = await db.fetchrow(
             f"""
-            WITH {_PRODUCT_EVENTS_CTE}, current_actions AS (
-                SELECT user_id, surface
-                FROM product_events
-                WHERE community_id = $1
-                  AND occurred_at >= $2 AND occurred_at < $3
-                  AND ($5::text IS NULL OR surface = $5)
-            ), previous_actions AS (
-                SELECT user_id
-                FROM product_events
-                WHERE community_id = $1
-                  AND occurred_at >= $4 AND occurred_at < $2
-                  AND ($5::text IS NULL OR surface = $5)
+            WITH {WINDOW}, {_PRODUCT_EVENTS_CTE}, previous_actions AS (
+                SELECT user_id FROM product_events WHERE community_id = $1
+                  AND occurred_at >= $6 AND occurred_at < $2 AND ($5::text IS NULL OR surface = $5)
             ), first_actions AS (
-                SELECT user_id, min(occurred_at) AS first_seen_at
-                FROM product_events
-                WHERE community_id = $1
-                  AND user_id IS NOT NULL
-                  AND ($5::text IS NULL OR surface = $5)
+                SELECT user_id, min(occurred_at) AS first_seen_at FROM product_events
+                WHERE community_id = $1 AND user_id IS NOT NULL AND ($5::text IS NULL OR surface = $5)
                 GROUP BY user_id
             )
-            SELECT
-                (SELECT count(*) FROM telegram_users)::integer AS known_users,
-                (SELECT count(DISTINCT user_id) FROM current_actions
-                 WHERE user_id IS NOT NULL)::integer AS active_users,
-                (SELECT count(*) FROM current_actions)::integer AS total_actions,
-                (SELECT count(*) FROM current_actions
-                 WHERE surface = 'bot')::integer AS bot_actions,
-                (SELECT count(*) FROM current_actions
-                 WHERE surface = 'mini_app')::integer AS mini_app_actions,
+            SELECT {PEOPLE},
+                (SELECT count(*) FROM opened)::integer AS opened,
+                (SELECT count(*) FROM intent)::integer AS intent,
+                (SELECT count(*) FROM product_actions)::integer AS total_actions,
+                (SELECT count(*) FROM product_actions WHERE surface = 'bot')::integer AS bot_actions,
+                (SELECT count(*) FROM product_actions WHERE surface = 'mini_app')::integer AS mini_app_actions,
                 (SELECT count(*) FROM first_actions
                  WHERE first_seen_at >= $2 AND first_seen_at < $3)::integer AS new_users,
-                (SELECT count(*) FROM event_plans
-                 WHERE created_at >= $2 AND created_at < $3)::integer AS planned,
-                (SELECT count(*) FROM event_applications
-                 WHERE created_at >= $2 AND created_at < $3
-                   AND status <> 'withdrawn')::integer AS applications,
-                (SELECT count(*) FROM attendance_records
-                 WHERE checked_in_at >= $2 AND checked_in_at < $3
-                   AND status = 'confirmed')::integer AS attended,
-                (SELECT count(*) FROM mentorship_requests
-                 WHERE created_at >= $2 AND created_at < $3
-                   AND status <> 'withdrawn')::integer AS mentorship_requests,
-                (SELECT count(*) FROM content_subscriptions
-                 WHERE created_at >= $2 AND created_at < $3
-                   AND notifications_enabled)::integer AS subscriptions,
-                (SELECT count(DISTINCT user_id) FROM previous_actions
-                 WHERE user_id IS NOT NULL)::integer AS previous_active_users,
+                (SELECT count(*) FROM plans)::integer AS planned,
+                (SELECT count(*) FROM applications)::integer AS applications,
+                (SELECT count(*) FROM mentorship WHERE status <> 'withdrawn')::integer AS mentorship_requests,
+                (SELECT count(*) FROM subscriptions WHERE notifications_enabled)::integer AS subscriptions,
+                (SELECT count(DISTINCT user_id) FROM previous_actions)::integer AS previous_active_users,
                 (SELECT count(*) FROM previous_actions)::integer AS previous_total_actions,
                 (SELECT count(*) FROM first_actions
-                 WHERE first_seen_at >= $4 AND first_seen_at < $2)::integer AS previous_new_users,
-                (SELECT max(occurred_at) FROM analytics_events
-                 WHERE community_id = $1) AS freshness_at,
+                 WHERE first_seen_at >= $6 AND first_seen_at < $2)::integer AS previous_new_users,
                 (SELECT min(occurred_at) FROM analytics_events
-                 WHERE community_id = $1 AND surface = 'bot') AS bot_tracking_started_at
+                 WHERE community_id = $1 AND surface = 'bot' AND occurred_at < $3) AS bot_tracking_started_at
             """,
             community_id,
             from_at,
             to_at,
-            previous_from_at,
+            None,
             surface,
+            previous_from_at,
         )
         if totals is None:
             raise RuntimeError("usage analytics query returned no totals")
 
-        daily_rows = await self.pool.fetch(
+        daily_rows = await db.fetch(
             f"""
             WITH {_PRODUCT_EVENTS_CTE}, dates AS (
                 SELECT generate_series($1::date, $2::date, interval '1 day')::date AS day
@@ -214,15 +201,15 @@ class PostgresAnalyticsRepository:
             LEFT JOIN user_days USING (day)
             ORDER BY dates.day
             """,
-            from_at.astimezone(moscow).date(),
-            to_at.astimezone(moscow).date(),
+            from_at.astimezone(MOSCOW).date(),
+            last_report_day(to_at),
             community_id,
             from_at,
             to_at,
             surface,
         )
 
-        action_rows = await self.pool.fetch(
+        action_rows = await db.fetch(
             f"""
             WITH {_PRODUCT_EVENTS_CTE}, current_period AS (
                 SELECT surface, event_name, action,
@@ -267,38 +254,6 @@ class PostgresAnalyticsRepository:
             surface,
         )
 
-        funnel = await self.pool.fetchrow(
-            """
-            WITH opened AS (
-                SELECT DISTINCT user_id
-                FROM analytics_events
-                WHERE community_id = $1 AND event_name = 'mini_app_opened'
-                  AND user_id IS NOT NULL
-            ), intent AS (
-                SELECT opened.user_id FROM opened
-                WHERE EXISTS (
-                    SELECT 1 FROM event_plans WHERE event_plans.user_id = opened.user_id
-                ) OR EXISTS (
-                    SELECT 1 FROM event_applications
-                    WHERE event_applications.user_id = opened.user_id
-                      AND event_applications.status <> 'withdrawn'
-                )
-            ), attended AS (
-                SELECT intent.user_id FROM intent
-                WHERE EXISTS (
-                    SELECT 1 FROM attendance_records
-                    WHERE attendance_records.user_id = intent.user_id
-                      AND attendance_records.status = 'confirmed'
-                )
-            )
-            SELECT (SELECT count(*) FROM telegram_users)::integer AS known,
-                   (SELECT count(*) FROM opened)::integer AS opened,
-                   (SELECT count(*) FROM intent)::integer AS intent,
-                   (SELECT count(*) FROM attended)::integer AS attended
-            """,
-            community_id,
-        )
-
         def percent_change(current: int, previous: int) -> float | None:
             return round((current - previous) * 100 / previous, 1) if previous else None
 
@@ -308,10 +263,10 @@ class PostgresAnalyticsRepository:
         previous_new_users = totals_dict.pop("previous_new_users")
         freshness_at = totals_dict.pop("freshness_at")
         bot_tracking_started_at = totals_dict.pop("bot_tracking_started_at")
+        opened, intent = totals_dict.pop("opened"), totals_dict.pop("intent")
         usage_totals = UsageTotals(**totals_dict)
-        funnel_values = dict(funnel) if funnel is not None else {}
         return UsageAnalyticsDashboard(
-            days=days,
+            days=period.days,
             from_at=from_at,
             to_at=to_at,
             freshness_at=freshness_at,
@@ -331,10 +286,10 @@ class PostgresAnalyticsRepository:
             daily=[UsageDayMetric(**dict(row)) for row in daily_rows],
             actions=[UsageActionMetric(**dict(row)) for row in action_rows],
             funnel=[
-                UsageFunnelStep(key="known", users=funnel_values.get("known", 0)),
-                UsageFunnelStep(key="opened", users=funnel_values.get("opened", 0)),
-                UsageFunnelStep(key="intent", users=funnel_values.get("intent", 0)),
-                UsageFunnelStep(key="attended", users=funnel_values.get("attended", 0)),
+                UsageFunnelStep(key="known", users=usage_totals.known_users),
+                UsageFunnelStep(key="opened", users=opened),
+                UsageFunnelStep(key="intent", users=intent),
+                UsageFunnelStep(key="attended", users=usage_totals.attended),
             ],
         )
 
@@ -343,52 +298,31 @@ class PostgresAnalyticsRepository:
         *,
         community_id: int,
         campaign_id: int | None,
+        days: AnalyticsDays = "all",
+        from_at: datetime | None = None,
+        to_at: datetime | None = None,
     ) -> AnalyticsSummary:
-        totals = await self.pool.fetchrow(
-            """
-            WITH selected_events AS (
-                SELECT id FROM events
-                WHERE community_id = $1
-                  AND ($2::bigint IS NULL OR campaign_id = $2)
-            ), selected_occurrences AS (
-                SELECT occurrence.id, occurrence.event_id
-                FROM event_occurrences AS occurrence
-                JOIN selected_events AS event ON event.id = occurrence.event_id
-            ), views AS (
-                SELECT DISTINCT analytics.user_id
-                FROM analytics_events AS analytics
-                JOIN selected_events AS event
-                  ON analytics.entity_type = 'event'
-                 AND analytics.entity_id = event.id::text
-                WHERE analytics.event_name = 'event_opened'
-                  AND analytics.user_id IS NOT NULL
-            ), plans AS (
-                SELECT DISTINCT plan.user_id
-                FROM event_plans AS plan
-                JOIN selected_occurrences AS occurrence
-                  ON occurrence.id = plan.occurrence_id
-            ), applications AS (
-                -- Keep event identity until check-ins are matched; both public
-                -- denominators remain distinct people in the selected scope.
-                SELECT application.event_id, application.user_id, application.status
-                FROM event_applications AS application
-                JOIN selected_events AS event ON event.id = application.event_id
-                WHERE application.status <> 'withdrawn'
-            ), attendance AS (
-                SELECT attendance.user_id, attendance.occurrence_id,
-                       attendance.checked_in_at, occurrence.event_id
-                FROM attendance_records AS attendance
-                JOIN selected_occurrences AS occurrence
-                  ON occurrence.id = attendance.occurrence_id
-                WHERE attendance.status = 'confirmed'
-            ), attended_applications AS (
+        async with self.pool.acquire() as db, db.transaction(
+            isolation="repeatable_read", readonly=True
+        ):
+            period = await resolve_period(
+                db, community_id, campaign_id, days, from_at, to_at, None
+            )
+            return await self._summary(db, community_id, campaign_id, period)
+
+    async def _summary(
+        self,
+        db: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        community_id: int,
+        campaign_id: int | None,
+        period: AnalyticsPeriod,
+    ) -> AnalyticsSummary:
+        args = (community_id, period.from_at, period.to_at, campaign_id, None)
+        totals = await db.fetchrow(
+            f"""
+            WITH {WINDOW}, attended_applications AS (
                 SELECT DISTINCT application.user_id, application.status
-                FROM applications AS application
-                JOIN attendance USING (event_id, user_id)
-            ), active AS (
-                SELECT user_id FROM plans
-                UNION SELECT user_id FROM applications
-                UNION SELECT user_id FROM attendance
+                FROM applications AS application JOIN attendance USING (event_id, user_id)
             ), repeat_attendance AS (
                 SELECT user_id
                 FROM attendance
@@ -399,11 +333,13 @@ class PostgresAnalyticsRepository:
                 FROM attendance
                 WHERE NOT EXISTS (
                     SELECT 1 FROM event_plans AS plan
-                    WHERE plan.occurrence_id = attendance.occurrence_id
+                    WHERE plan.created_at <= attendance.checked_in_at
+                      AND plan.occurrence_id = attendance.occurrence_id
                       AND plan.user_id = attendance.user_id
                 ) AND NOT EXISTS (
                     SELECT 1 FROM event_applications AS application
-                    WHERE application.event_id = attendance.event_id
+                    WHERE application.created_at <= attendance.checked_in_at
+                      AND application.event_id = attendance.event_id
                       AND application.user_id = attendance.user_id
                       AND application.status = 'approved'
                 )
@@ -413,21 +349,22 @@ class PostgresAnalyticsRepository:
             ), meaningful_next_step AS (
                 SELECT DISTINCT start.user_id
                 FROM attendee_start AS start
-                WHERE $2::bigint IS NOT NULL AND (
+                WHERE $4::bigint IS NOT NULL AND (
                     EXISTS (
-                        SELECT 1 FROM content_subscriptions AS subscription
+                        SELECT 1 FROM subscriptions AS subscription
                         WHERE subscription.user_id = start.user_id
                           AND subscription.target_type IN ('club', 'series')
                           AND subscription.created_at > start.first_attendance_at
                           AND subscription.created_at <= start.first_attendance_at + INTERVAL '14 days'
                     ) OR EXISTS (
-                        SELECT 1 FROM mentorship_requests AS request
+                        SELECT 1 FROM mentorship AS request
                         WHERE request.user_id = start.user_id
                           AND request.created_at > start.first_attendance_at
                           AND request.created_at <= start.first_attendance_at + INTERVAL '14 days'
                     ) OR EXISTS (
                         SELECT 1 FROM analytics_events AS analytics
-                        WHERE analytics.user_id = start.user_id
+                        WHERE analytics.community_id = $1 AND analytics.occurred_at < $3
+                          AND analytics.user_id = start.user_id
                           AND analytics.event_name IN (
                               'club_followed', 'course_followed',
                               'mentorship_requested', 'team_interest_submitted'
@@ -442,102 +379,45 @@ class PostgresAnalyticsRepository:
                         JOIN events AS later_event ON later_event.id = later_occurrence.event_id
                         WHERE later.user_id = start.user_id
                           AND later.status = 'confirmed'
-                          AND later_event.campaign_id IS DISTINCT FROM $2
+                          AND later_event.community_id = $1 AND later.checked_in_at < $3
+                          AND later_event.campaign_id IS DISTINCT FROM $4
                           AND later.checked_in_at > start.first_attendance_at
                           AND later.checked_in_at <= start.first_attendance_at + INTERVAL '14 days'
                     )
                 )
-            ), freshness AS (
-                SELECT max(value) AS value FROM (
-                    SELECT max(occurred_at) AS value FROM analytics_events
-                    UNION ALL SELECT max(created_at) FROM event_plans
-                    UNION ALL SELECT max(updated_at) FROM event_applications
-                    UNION ALL SELECT max(COALESCE(revoked_at, checked_in_at)) FROM attendance_records
-                ) AS timestamps
             )
-            SELECT
-                (SELECT count(*) FROM telegram_users)::integer AS known_users,
-                (SELECT count(*) FROM active)::integer AS active_users,
-                (SELECT count(*) FROM plans)::integer AS planned,
+            SELECT {PEOPLE},
+                (SELECT count(DISTINCT user_id) FROM plans)::integer AS planned,
                 (SELECT count(DISTINCT user_id) FROM applications)::integer AS applications,
                 (SELECT count(DISTINCT user_id) FROM applications
                  WHERE status = 'approved')::integer AS approved,
                 (SELECT count(DISTINCT user_id) FROM attended_applications)::integer AS applicants_attended,
                 (SELECT count(DISTINCT user_id) FROM attended_applications
                  WHERE status = 'approved')::integer AS approved_attended,
-                (SELECT count(DISTINCT user_id) FROM attendance)::integer AS attended,
-                (SELECT COALESCE(sum(points.delta), 0) FROM points_ledger AS points
-                 JOIN selected_events AS event ON event.id = points.event_id)::integer AS awarded_points,
-                (SELECT count(DISTINCT user_id) FROM analytics_events
-                 WHERE event_name = 'mini_app_opened'
-                   AND ($2::bigint IS NULL OR campaign_id = $2))::integer AS unique_opens,
-                (SELECT count(*) FROM views)::integer AS event_views,
+                (SELECT COALESCE(sum(delta), 0) FROM points)::integer AS awarded_points,
+                (SELECT count(*) FROM opened)::integer AS unique_opens,
+                (SELECT count(DISTINCT user_id) FROM views)::integer AS event_views,
                 (SELECT count(*) FROM repeat_attendance)::integer AS participants_2_plus,
                 (SELECT count(*) FROM spontaneous)::integer AS spontaneous_attendance,
-                (SELECT count(*) FROM analytics_events AS analytics
-                 WHERE analytics.event_name = 'checkin_attempted'
-                   AND ($2::bigint IS NULL OR analytics.occurrence_id IN (
-                       SELECT id FROM selected_occurrences
-                   )))::integer AS checkin_attempts,
-                (SELECT count(*) FROM analytics_events AS analytics
-                 WHERE analytics.event_name = 'checkin_attempted'
-                   AND analytics.properties->>'result' = 'failure'
-                   AND ($2::bigint IS NULL OR analytics.campaign_id = $2))::integer
-                    AS checkin_failures,
-                (SELECT count(*) FROM meaningful_next_step)::integer AS meaningful_next_steps,
-                (SELECT value FROM freshness) AS freshness_at
+                (SELECT count(*) FROM observations WHERE event_name = 'checkin_attempted')::integer AS checkin_attempts,
+                (SELECT count(*) FROM observations WHERE event_name = 'checkin_attempted'
+                 AND properties->>'result' = 'failure')::integer AS checkin_failures,
+                (SELECT count(*) FROM meaningful_next_step)::integer AS meaningful_next_steps
             """,
-            community_id,
-            campaign_id,
+            *args,
         )
-        event_rows = await self.pool.fetch(
-            """
-            WITH selected_events AS (
-                SELECT id, title, activity_origin, activity_type_id,
-                       participation_policy
-                FROM events
-                WHERE community_id = $1
-                  AND ($2::bigint IS NULL OR campaign_id = $2)
-            ), selected_occurrences AS (
-                SELECT occurrence.id, occurrence.event_id
-                FROM event_occurrences AS occurrence
-                JOIN selected_events AS event ON event.id = occurrence.event_id
-            ), view_stats AS (
-                SELECT event.id AS event_id,
-                       count(DISTINCT analytics.user_id)::integer AS views
-                FROM selected_events AS event
-                JOIN analytics_events AS analytics
-                  ON analytics.entity_type = 'event'
-                 AND analytics.entity_id = event.id::text
-                WHERE analytics.event_name = 'event_opened'
-                GROUP BY event.id
+        event_rows = await db.fetch(
+            f"""
+            WITH {WINDOW}, {EVENT_FACTS}, view_stats AS (
+                SELECT event_id, count(DISTINCT user_id)::integer AS views FROM views GROUP BY event_id
             ), plan_stats AS (
-                SELECT occurrence.event_id,
-                       count(DISTINCT plan.user_id)::integer AS planned
-                FROM event_plans AS plan
-                JOIN selected_occurrences AS occurrence
-                  ON occurrence.id = plan.occurrence_id
-                GROUP BY occurrence.event_id
+                SELECT event_id, count(DISTINCT user_id)::integer AS planned FROM plans GROUP BY event_id
             ), application_stats AS (
-                SELECT application.event_id,
-                       count(DISTINCT application.user_id) FILTER (
-                           WHERE application.status <> 'withdrawn'
-                       )::integer AS applications,
-                       count(DISTINCT application.user_id) FILTER (
-                           WHERE application.status = 'approved'
-                       )::integer AS approved
-                FROM event_applications AS application
-                JOIN selected_events AS event
-                  ON event.id = application.event_id
-                GROUP BY application.event_id
+                SELECT event_id, count(DISTINCT user_id)::integer AS applications,
+                       count(DISTINCT user_id) FILTER (WHERE status = 'approved')::integer AS approved
+                FROM applications GROUP BY event_id
             ), attendance_stats AS (
-                SELECT occurrence.event_id,
-                       count(DISTINCT attendance.user_id)::integer AS attended
-                FROM attendance_records AS attendance
-                JOIN selected_occurrences AS occurrence
-                  ON occurrence.id = attendance.occurrence_id
-                WHERE attendance.status = 'confirmed'
-                GROUP BY occurrence.event_id
+                SELECT event_id, count(DISTINCT user_id)::integer AS attended FROM attendance GROUP BY event_id
             ), lead_clubs AS (
                 SELECT DISTINCT ON (link.entity_id)
                        link.entity_id AS event_id,
@@ -612,199 +492,67 @@ class PostgresAnalyticsRepository:
               ON applications.event_id = event.id
             LEFT JOIN attendance_stats AS attendance
               ON attendance.event_id = event.id
+            WHERE event.id IN (SELECT id FROM reporting_events)
             ORDER BY event.id DESC
             """,
-            community_id,
-            campaign_id,
+            *args,
         )
-        source_rows = await self.pool.fetch(
-            """
-            WITH selected_events AS (
-                SELECT id FROM events
-                WHERE community_id = $1
-                  AND ($2::bigint IS NULL OR campaign_id = $2)
-            ), selected_people AS (
-                SELECT analytics.user_id
-                FROM analytics_events AS analytics
-                WHERE analytics.user_id IS NOT NULL
-                  AND analytics.community_id = $1
-                  AND ($2::bigint IS NULL OR analytics.campaign_id = $2)
-                UNION
-                SELECT plan.user_id FROM event_plans AS plan
-                JOIN event_occurrences AS occurrence ON occurrence.id = plan.occurrence_id
-                JOIN selected_events AS event ON event.id = occurrence.event_id
-                UNION
-                SELECT application.user_id FROM event_applications AS application
-                JOIN selected_events AS event ON event.id = application.event_id
-                UNION
-                SELECT attendance.user_id FROM attendance_records AS attendance
-                JOIN event_occurrences AS occurrence ON occurrence.id = attendance.occurrence_id
-                JOIN selected_events AS event ON event.id = occurrence.event_id
-            ), people AS (
-                SELECT selected.user_id,
-                       COALESCE(attribution.first_source, 'organic') AS source,
-                       attribution.first_medium AS medium,
-                       attribution.first_campaign AS attribution_campaign,
-                       attribution.first_content AS content
-                FROM selected_people AS selected
-                LEFT JOIN user_attributions AS attribution
-                  ON attribution.user_id = selected.user_id
-            ), activity AS (
-                SELECT person.source, person.medium,
-                       person.attribution_campaign, person.content,
-                       person.user_id,
-                       EXISTS (
-                           SELECT 1 FROM analytics_events AS analytics
-                           WHERE analytics.user_id = person.user_id
-                             AND analytics.event_name = 'mini_app_opened'
-                       ) AS opened,
-                       EXISTS (
-                           SELECT 1 FROM analytics_events AS analytics
-                           JOIN selected_events AS event
-                             ON analytics.entity_type = 'event'
-                            AND analytics.entity_id = event.id::text
-                           WHERE analytics.user_id = person.user_id
-                             AND analytics.event_name = 'event_opened'
-                       ) AS viewed,
-                       EXISTS (
-                           SELECT 1 FROM event_plans AS plan
-                           JOIN event_occurrences AS occurrence
-                             ON occurrence.id = plan.occurrence_id
-                           JOIN selected_events AS event ON event.id = occurrence.event_id
-                           WHERE plan.user_id = person.user_id
-                       ) AS planned,
-                       EXISTS (
-                           SELECT 1 FROM event_applications AS application
-                           JOIN selected_events AS event ON event.id = application.event_id
-                           WHERE application.user_id = person.user_id
-                             AND application.status <> 'withdrawn'
-                       ) AS applied,
-                       EXISTS (
-                           SELECT 1 FROM attendance_records AS attendance
-                           JOIN event_occurrences AS occurrence
-                             ON occurrence.id = attendance.occurrence_id
-                           JOIN selected_events AS event ON event.id = occurrence.event_id
-                           WHERE attendance.user_id = person.user_id
-                             AND attendance.status = 'confirmed'
-                       ) AS attended,
-                       EXISTS (
-                           SELECT 1 FROM analytics_events AS analytics
-                           WHERE analytics.user_id = person.user_id
-                             AND analytics.event_name IN (
-                                 'club_followed', 'course_followed',
-                                 'mentorship_requested', 'team_interest_submitted'
-                             )
-                       ) AS next_step
-                FROM people AS person
+        source_rows = await db.fetch(
+            f"""
+            WITH {WINDOW}, interactions AS (
+                SELECT user_id, CASE event_name WHEN 'mini_app_opened' THEN 'open'
+                    WHEN 'club_followed' THEN 'next' WHEN 'course_followed' THEN 'next'
+                    WHEN 'mentorship_requested' THEN 'next' WHEN 'team_interest_submitted' THEN 'next'
+                    END AS kind FROM product_actions WHERE user_id IS NOT NULL
+                UNION ALL SELECT user_id, 'view' FROM views
+                UNION ALL SELECT user_id, 'plan' FROM plans
+                UNION ALL SELECT user_id, 'apply' FROM applications
+                UNION ALL SELECT user_id, 'attend' FROM attendance
             )
-            SELECT source, medium, attribution_campaign, content,
-                   count(*) FILTER (WHERE opened)::integer AS opens,
-                   count(*) FILTER (WHERE viewed)::integer AS event_views,
-                   count(*) FILTER (WHERE planned)::integer AS plans,
-                   count(*) FILTER (WHERE applied)::integer AS applications,
-                   count(*) FILTER (WHERE attended)::integer AS attendance,
-                   count(*) FILTER (WHERE next_step)::integer AS next_steps
-            FROM activity
-            GROUP BY source, medium, attribution_campaign, content
-            ORDER BY opens DESC, source
+            SELECT COALESCE(a.first_source, 'organic') AS source, a.first_medium AS medium,
+                   a.first_campaign AS attribution_campaign, a.first_content AS content,
+                   count(DISTINCT i.user_id) FILTER (WHERE kind = 'open')::integer AS opens,
+                   count(DISTINCT i.user_id) FILTER (WHERE kind = 'view')::integer AS event_views,
+                   count(DISTINCT i.user_id) FILTER (WHERE kind = 'plan')::integer AS plans,
+                   count(DISTINCT i.user_id) FILTER (WHERE kind = 'apply')::integer AS applications,
+                   count(DISTINCT i.user_id) FILTER (WHERE kind = 'attend')::integer AS attendance,
+                   count(DISTINCT i.user_id) FILTER (WHERE kind = 'next')::integer AS next_steps
+            FROM interactions i LEFT JOIN user_attributions a ON a.user_id = i.user_id
+            GROUP BY 1, 2, 3, 4 ORDER BY opens DESC, source
             """,
-            community_id,
-            campaign_id,
+            *args,
         )
-        origin_rows = await self.pool.fetch(
-            """
-            WITH selected_events AS (
-                SELECT id, activity_origin FROM events
-                WHERE community_id = $1
-                  AND ($2::bigint IS NULL OR campaign_id = $2)
-            ), activity AS (
-                SELECT activity_origin, id AS event_id,
-                       NULL::bigint AS user_id, 'activity'::text AS kind
-                FROM selected_events
-                UNION ALL
-                SELECT event.activity_origin, event.id, analytics.user_id, 'view'
-                FROM selected_events AS event
-                JOIN analytics_events AS analytics
-                  ON analytics.entity_id = event.id::text
-                 AND analytics.event_name = 'event_opened'
-                 AND analytics.entity_type = 'event'
-                UNION ALL
-                SELECT event.activity_origin, event.id, plan.user_id, 'plan'
-                FROM selected_events AS event
-                JOIN event_occurrences AS occurrence ON occurrence.event_id = event.id
-                JOIN event_plans AS plan ON plan.occurrence_id = occurrence.id
-                UNION ALL
-                SELECT event.activity_origin, event.id, attendance.user_id, 'attendance'
-                FROM selected_events AS event
-                JOIN event_occurrences AS occurrence ON occurrence.event_id = event.id
-                JOIN attendance_records AS attendance
-                  ON attendance.occurrence_id = occurrence.id
-                 AND attendance.status = 'confirmed'
-            )
-            SELECT activity_origin,
-                   count(DISTINCT event_id) FILTER (WHERE kind = 'activity')::integer
-                       AS activities,
-                   count(DISTINCT user_id) FILTER (WHERE kind = 'view')::integer AS views,
-                   count(DISTINCT user_id) FILTER (WHERE kind = 'plan')::integer AS planned,
-                   count(DISTINCT user_id) FILTER (WHERE kind = 'attendance')::integer
-                       AS attended
-            FROM activity
-            GROUP BY activity_origin
-            ORDER BY activity_origin
+        origin_rows = await db.fetch(
+            f"""
+            WITH {WINDOW}, {EVENT_FACTS}
+            SELECT e.activity_origin, count(DISTINCT e.id)::integer AS activities,
+                   count(DISTINCT f.user_id) FILTER (WHERE kind = 'view')::integer AS views,
+                   count(DISTINCT f.user_id) FILTER (WHERE kind = 'plan')::integer AS planned,
+                   count(DISTINCT f.user_id) FILTER (WHERE kind = 'attendance')::integer AS attended
+            FROM selected_events e JOIN reporting_events r USING (id)
+            LEFT JOIN people_per_event f ON f.event_id = e.id GROUP BY 1 ORDER BY 1
             """,
-            community_id,
-            campaign_id,
+            *args,
         )
-        day_rows = await self.pool.fetch(
-            """
-            WITH selected_events AS (
-                SELECT id FROM events
-                WHERE community_id = $1
-                  AND ($2::bigint IS NULL OR campaign_id = $2)
-            ), values_by_day AS (
-                SELECT (analytics.occurred_at AT TIME ZONE 'Europe/Moscow')::date AS day,
-                       count(DISTINCT analytics.user_id) AS views,
-                       0::bigint AS plans, 0::bigint AS applications,
-                       0::bigint AS attendance
-                FROM analytics_events AS analytics
-                JOIN selected_events AS event
-                  ON analytics.entity_type = 'event'
-                 AND analytics.entity_id = event.id::text
-                WHERE analytics.event_name = 'event_opened'
-                GROUP BY day
-                UNION ALL
-                SELECT (plan.created_at AT TIME ZONE 'Europe/Moscow')::date,
-                       0, count(DISTINCT plan.user_id), 0, 0
-                FROM event_plans AS plan
-                JOIN event_occurrences AS occurrence ON occurrence.id = plan.occurrence_id
-                JOIN selected_events AS event ON event.id = occurrence.event_id
-                GROUP BY 1
-                UNION ALL
-                SELECT (application.created_at AT TIME ZONE 'Europe/Moscow')::date,
-                       0, 0, count(DISTINCT application.user_id), 0
-                FROM event_applications AS application
-                JOIN selected_events AS event ON event.id = application.event_id
-                WHERE application.status <> 'withdrawn'
-                GROUP BY 1
-                UNION ALL
-                SELECT (attendance.checked_in_at AT TIME ZONE 'Europe/Moscow')::date,
-                       0, 0, 0, count(DISTINCT attendance.user_id)
-                FROM attendance_records AS attendance
-                JOIN event_occurrences AS occurrence ON occurrence.id = attendance.occurrence_id
-                JOIN selected_events AS event ON event.id = occurrence.event_id
-                WHERE attendance.status = 'confirmed'
-                GROUP BY 1
+        day_rows = await db.fetch(
+            f"""
+            WITH {WINDOW}, {EVENT_FACTS}, calendar AS (
+                SELECT generate_series($6::date, $7::date, interval '1 day')::date AS day
+            ), buckets AS (
+                SELECT (first_at AT TIME ZONE 'Europe/Moscow')::date AS day,
+                       count(*) FILTER (WHERE kind = 'view')::integer AS views,
+                       count(*) FILTER (WHERE kind = 'plan')::integer AS plans,
+                       count(*) FILTER (WHERE kind = 'application')::integer AS applications,
+                       count(*) FILTER (WHERE kind = 'attendance')::integer AS attendance
+                FROM people_per_event GROUP BY 1
             )
-            SELECT day::text AS day, sum(views)::integer AS views,
-                   sum(plans)::integer AS plans,
-                   sum(applications)::integer AS applications,
-                   sum(attendance)::integer AS attendance
-            FROM values_by_day
-            GROUP BY day
-            ORDER BY day
+            SELECT day::text, COALESCE(views, 0) AS views, COALESCE(plans, 0) AS plans,
+                   COALESCE(applications, 0) AS applications, COALESCE(attendance, 0) AS attendance
+            FROM calendar LEFT JOIN buckets USING(day) ORDER BY calendar.day
             """,
-            community_id,
-            campaign_id,
+            *args,
+            period.from_at.astimezone(MOSCOW).date(),
+            last_report_day(period.to_at),
         )
         assert totals is not None
         values = dict(totals)
@@ -818,10 +566,17 @@ class PostgresAnalyticsRepository:
         views = values["event_views"]
         return AnalyticsSummary(
             campaign_id=campaign_id,
+            period=period,
+            from_at=period.from_at,
+            to_at=period.to_at,
             **values,
-            plan_to_attendance_percent=(round(attended * 100 / planned, 1) if planned else None),
+            plan_to_attendance_percent=(
+                round(attended * 100 / planned, 1) if planned else None
+            ),
             application_to_attendance_percent=(
-                round(applicants_attended * 100 / applications, 1) if applications else None
+                round(applicants_attended * 100 / applications, 1)
+                if applications
+                else None
             ),
             view_to_plan_percent=(round(planned * 100 / views, 1) if views else None),
             confirmed_to_attendance_percent=(
