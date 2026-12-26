@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from bot.handlers.common import mini_app_deep_link
 from utils.links import (
     get_event_application_link,
@@ -24,8 +26,8 @@ from community.attribution import (
     OrganizationUnitSummary,
     SemesterSummary,
 )
-from community.knowledge import KnowledgeArticleUpdate
-from community.models import AuthenticatedUser
+from community.knowledge import KnowledgeArticleCreate, KnowledgeArticleUpdate
+from community.models import AuthenticatedUser, RoleAssignment
 from community.tracking import (
     ANALYTICS_EVENT_NAMES,
     AnalyticsEventCreate,
@@ -42,6 +44,7 @@ from web.rate_limit import (
     rate_bucket_for_path,
     request_identity,
 )
+from fastapi import HTTPException
 from starlette.requests import Request
 from fastapi.security import HTTPAuthorizationCredentials
 from web.routes.admin_analytics import csv_cell
@@ -286,6 +289,9 @@ class CommunityPlatformUtilityTests(unittest.TestCase):
         self.assertEqual(
             cache_control_for_path("/app/telegram-bootstrap.js"), "no-cache"
         )
+        self.assertEqual(
+            cache_control_for_path("/app/telegram-web-app.js"), "no-cache"
+        )
         self.assertEqual(cache_control_for_path("/app/boot-recovery.js"), "no-cache")
         self.assertEqual(cache_control_for_path("/app/assets/index.js"), "no-cache")
         self.assertEqual(
@@ -346,6 +352,24 @@ class CommunityPlatformUtilityTests(unittest.TestCase):
             "/",
         ):
             self.assertIn(path, paths)
+
+    def test_article_summary_accepts_complete_authored_copy_or_rejects_it(self) -> None:
+        text = "ю" * 2_000
+        values = {
+            "section_id": 1,
+            "slug": "material",
+            "title": "Материал",
+            "article_type": "help",
+        }
+        for model, fields in (
+            (KnowledgeArticleCreate, values),
+            (KnowledgeArticleUpdate, {}),
+        ):
+            self.assertEqual(
+                model.model_validate({**fields, "summary": text}).summary, text
+            )
+            with self.assertRaises(ValidationError):
+                model.model_validate({**fields, "summary": text + "я"})
 
     def test_article_update_accepts_legacy_club_slug(self) -> None:
         payload = KnowledgeArticleUpdate(slug="robot_club")
@@ -443,6 +467,157 @@ class RateLimitWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rate_key, "web-user-rate:api:user:42:60")
         self.assertNotIn("198.51.100.4", rate_key)
         self.assertNotIn("secret-token", rate_key)
+
+    async def test_external_consultant_allowed_student_credit_routes(self) -> None:
+        redis = AsyncMock()
+        redis.eval = AsyncMock(return_value=1)
+        app = SimpleNamespace(
+            state=SimpleNamespace(
+                redis=redis,
+                local_rate_limiter=LocalRateLimiter(),
+            )
+        )
+        consultant = AuthenticatedUser(
+            id=777001,
+            first_name="Consultant",
+            roles=[
+                RoleAssignment(
+                    role="external_consultant", scope_type="community", scope_id=1
+                )
+            ],
+        )
+        auth_service = AsyncMock()
+        auth_service.resolve.return_value = consultant
+        sample_uuid = "11111111-2222-3333-4444-555555555555"
+
+        allowed_cases = [
+            ("GET", "/api/v1/admin/analytics/consultant", b""),
+            ("GET", "/api/v1/credit/bootstrap", b""),
+            ("GET", "/api/v1/credit/selection-summary", b""),
+            ("GET", "/api/v1/credit/selection/trial", b""),
+            ("POST", "/api/v1/credit/selection/trial/subjects", b""),
+            ("POST", "/api/v1/credit/logout", b""),
+            ("GET", "/api/v1/credit/records", b""),
+            ("GET", "/api/v1/credit/records", b"staff=false&campaign_id=1"),
+            ("GET", f"/api/v1/credit/records/{sample_uuid}", b""),
+            ("GET", f"/api/v1/credit/records/{sample_uuid}", b"staff=false&version=1"),
+            ("POST", "/api/v1/credit/achievements", b""),
+            ("POST", "/api/v1/credit/subjects", b""),
+            ("POST", "/api/v1/credit/subjects", b"imported=false"),
+            ("POST", f"/api/v1/credit/records/{sample_uuid}/files", b"category=diploma&filename=a.pdf"),
+            ("GET", f"/api/v1/credit/files/{sample_uuid}", b""),
+            ("GET", "/api/v1/credit/catalog/competition", b"campaign_id=1"),
+            ("GET", "/api/v1/credit/catalog/course", b"campaign_id=1"),
+            ("POST", "/api/v1/credit/catalog/competition", b"campaign_id=1&verified=false"),
+            ("POST", "/api/v1/credit/catalog/course", b"campaign_id=1&verified=false"),
+        ]
+        for method, path, query_string in allowed_cases:
+            request = Request(
+                {
+                    "type": "http",
+                    "method": method,
+                    "path": path,
+                    "headers": [],
+                    "client": ("198.51.100.4", 41234),
+                    "server": ("localhost", 80),
+                    "scheme": "http",
+                    "query_string": query_string,
+                    "app": app,
+                }
+            )
+            user = await get_session_user(
+                request,
+                HTTPAuthorizationCredentials(scheme="Bearer", credentials="tok"),
+                auth_service,
+                AsyncMock(),
+            )
+            self.assertEqual(user.id, 777001, (method, path, query_string))
+
+    async def test_external_consultant_blocked_staff_credit_and_admin_routes(self) -> None:
+        redis = AsyncMock()
+        redis.eval = AsyncMock(return_value=1)
+        app = SimpleNamespace(
+            state=SimpleNamespace(
+                redis=redis,
+                local_rate_limiter=LocalRateLimiter(),
+            )
+        )
+        consultant = AuthenticatedUser(
+            id=777001,
+            first_name="Consultant",
+            roles=[
+                RoleAssignment(
+                    role="external_consultant", scope_type="community", scope_id=1
+                )
+            ],
+        )
+        auth_service = AsyncMock()
+        auth_service.resolve.return_value = consultant
+        sample_uuid = "11111111-2222-3333-4444-555555555555"
+
+        blocked_cases = [
+            ("GET", "/api/v1/admin", b""),
+            ("GET", "/api/v1/admin/events", b""),
+            ("POST", "/api/v1/admin/analytics/consultant", b""),
+            ("GET", "/api/v1/credit", b""),
+            ("GET", "/api/v1/credit/records", b"staff=true"),
+            ("GET", "/api/v1/credit/records", b"staff=1"),
+            ("GET", "/api/v1/credit/records", b"staff=false&staff=true"),
+            ("GET", "/api/v1/credit/records", b"staff=unexpected"),
+            ("GET", "/api/v1/credit/records", f"student_id={sample_uuid}".encode()),
+            ("GET", f"/api/v1/credit/records/{sample_uuid}", b"staff=true"),
+            ("GET", f"/api/v1/credit/records/{sample_uuid}", b"staff=false&staff=1"),
+            ("POST", "/api/v1/credit/subjects", b"imported=true"),
+            ("POST", "/api/v1/credit/subjects", b"imported=false&imported=1"),
+            ("POST", "/api/v1/credit/catalog/course", b"campaign_id=1&verified=true"),
+            ("POST", "/api/v1/credit/catalog/course", f"campaign_id=1&catalog_id={sample_uuid}".encode()),
+            ("POST", "/api/v1/credit/catalog/other", b"campaign_id=1"),
+            ("POST", f"/api/v1/credit/records/{sample_uuid}/review", b""),
+            ("POST", f"/api/v1/credit/records/{sample_uuid}/check", b""),
+            ("POST", f"/api/v1/credit/records/{sample_uuid}/preliminary", b""),
+            ("POST", f"/api/v1/credit/records/{sample_uuid}/reopen", b""),
+            ("GET", "/api/v1/credit/campaigns/1/selection-preview", b""),
+            ("POST", "/api/v1/credit/campaigns/1/selection-trial", b""),
+            ("POST", "/api/v1/credit/campaigns", b""),
+            ("POST", "/api/v1/credit/campaigns/1/gate", b""),
+            ("GET", "/api/v1/credit/access", b""),
+            ("POST", "/api/v1/credit/access", b""),
+            ("GET", "/api/v1/credit/staff-users", b""),
+            ("GET", "/api/v1/credit/students", b""),
+            ("POST", f"/api/v1/credit/students/{sample_uuid}", b""),
+            ("POST", f"/api/v1/credit/students/{sample_uuid}/merge", b""),
+            ("POST", "/api/v1/credit/imports/preview", b"filename=list.xlsx"),
+            ("POST", "/api/v1/credit/imports", b""),
+            ("GET", "/api/v1/credit/imports/source/" + "a" * 64, b""),
+            ("GET", "/api/v1/credit/exports", b"campaign_id=1"),
+            ("POST", "/api/v1/credit/exports", b""),
+            ("GET", f"/api/v1/credit/exports/{sample_uuid}/download", b""),
+            ("POST", f"/api/v1/credit/exports/{sample_uuid}/retry", b""),
+            ("GET", "/api/v1/credit/notifications", b""),
+            ("POST", "/api/v1/credit/notifications/1/retry", b""),
+        ]
+        for method, path, query_string in blocked_cases:
+            request = Request(
+                {
+                    "type": "http",
+                    "method": method,
+                    "path": path,
+                    "headers": [],
+                    "client": ("198.51.100.4", 41234),
+                    "server": ("localhost", 80),
+                    "scheme": "http",
+                    "query_string": query_string,
+                    "app": app,
+                }
+            )
+            with self.assertRaises(HTTPException, msg=(method, path, query_string)) as ctx:
+                await get_session_user(
+                    request,
+                    HTTPAuthorizationCredentials(scheme="Bearer", credentials="tok"),
+                    auth_service,
+                    AsyncMock(),
+                )
+            self.assertEqual(ctx.exception.status_code, 403, (method, path, query_string))
 
 
 if __name__ == "__main__":

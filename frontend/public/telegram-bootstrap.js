@@ -53,8 +53,21 @@
     return;
   }
 
+  function localSdkUrl() {
+    var current = document.currentScript;
+    if (current && current.src) {
+      try {
+        var resolved = new URL("telegram-web-app.js?63", current.src);
+        return resolved.pathname + resolved.search;
+      } catch (_) {
+        // Fall through to relative path.
+      }
+    }
+    return "./telegram-web-app.js?63";
+  }
+
   var script = document.createElement("script");
-  script.src = "https://telegram.org/js/telegram-web-app.js?63";
+  script.src = localSdkUrl();
   script.async = true;
   script.referrerPolicy = "no-referrer";
   script.addEventListener("load", function () { finish("missing"); }, { once: true });

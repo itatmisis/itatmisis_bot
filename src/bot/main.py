@@ -77,7 +77,7 @@ from bot.handlers import registration_confirmation
 from repositories.community.registration_confirmations import PostgresRegistrationConfirmations
 from controllers.coworking import CoworkingController
 from services.audit import AdminAuditService
-from services.broadcasts import BroadcastService
+from services.broadcasts import AsyncRateLimiter, BroadcastService
 from services.coworking import CoworkingService
 from services.profile import ProfileService
 from services.photo_checkin import PhotoCheckinService
@@ -164,6 +164,7 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         i18n = I18n(path="translations", default_locale="ru", domain="messages")
 
         audit_service = AdminAuditService(audit_repo)
+        telegram_rate_limiter = AsyncRateLimiter(settings.broadcast_rate_limit)
         broadcast_service = BroadcastService(
             broadcast_repo,
             user_repo,
@@ -175,9 +176,15 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
             max_delivery_attempts=settings.broadcast_delivery_max_attempts,
             confirmation_delivery=registration_confirmations.delivery_kind,
             mini_app_url=settings.mini_app_url,
+            rate_limiter=telegram_rate_limiter,
         )
         storage = RedisStorage.from_url(
             settings.redis_dsn(),
+            connection_kwargs={
+                "socket_connect_timeout": 1.0,
+                "socket_timeout": 2.0,
+                "health_check_interval": 30,
+            },
             state_ttl=settings.fsm_state_ttl_seconds,
             data_ttl=settings.fsm_data_ttl_seconds,
         )
@@ -194,7 +201,7 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         dp["short_link_redis"] = storage.redis
         dp["photo_checkin_service"] = PhotoCheckinService(
             AttendanceService(
-                PostgresAttendanceRepository(pg_pool),
+                PostgresAttendanceRepository(pg_pool, track_outcomes=settings.feature_analytics_enabled),
                 audit_service,
                 QrChallengeSigner(settings.secret, settings.qr_challenge_ttl_seconds,
                                   settings.qr_challenge_grace_seconds),
@@ -237,7 +244,11 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
             ),
             community_notification_service,
         )
-        mentorship_worker = MentorshipNotificationWorker(mentorship_repo, bot)
+        mentorship_worker = MentorshipNotificationWorker(
+            mentorship_repo,
+            bot,
+            rate_limiter=telegram_rate_limiter,
+        )
         locale = Localization(i18n)
 
         dp.update.outer_middleware(BotObservabilityMiddleware())
@@ -249,7 +260,13 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         dp.update.outer_middleware(UserMiddleware(user_repo))
         # Update-level gates render translated prompts before event dispatch.
         dp.update.outer_middleware(locale)
-        dp.update.outer_middleware(BotAnalyticsMiddleware(tracking_repo))
+        dp.update.outer_middleware(
+            BotAnalyticsMiddleware(
+                tracking_repo,
+                bot_username=settings.bot_name,
+                track_outcomes=settings.feature_analytics_enabled,
+            )
+        )
         dp.update.outer_middleware(
             ProfileVisibilityGateMiddleware(community_profile_repo)
         )
@@ -300,14 +317,24 @@ async def _run_bot_runtime(settings: Settings, pg_pool: Any, bot: Bot) -> None:
         runtime_stage = "start_workers"
         credit_service = CreditService(pg_pool, settings.owner_ids())
         dp['credit_service'] = credit_service
-        credit_worker = CreditWorker(credit_service, bot, Path(settings.academic_credit_dir), settings.mini_app_url)
+        credit_worker = CreditWorker(
+            credit_service,
+            bot,
+            Path(settings.academic_credit_dir),
+            settings.mini_app_url,
+            rate_limiter=telegram_rate_limiter,
+        )
         await credit_worker.start()
         await scheduler.start()
         await mentorship_worker.start()
         log.info("event=bot_runtime stage=ready outcome=success")
 
         runtime_stage = "poll"
-        await dp.start_polling(bot, close_bot_session=False)
+        await dp.start_polling(
+            bot,
+            close_bot_session=False,
+            tasks_concurrency_limit=64,
+        )
     except Exception as error:
         error_type, location = error_fields(error)
         log.error(
@@ -382,6 +409,13 @@ async def main() -> None:
             min_size=settings.postgres_pool_min_size,
             max_size=settings.postgres_pool_max_size,
             command_timeout=settings.postgres_command_timeout,
+            server_settings={
+                "application_name": "itam-bot",
+                "lock_timeout": "5000",
+                "statement_timeout": "30000",
+                "idle_in_transaction_session_timeout": "15000",
+                "jit": "off",
+            },
         )
     except Exception as error:
         _log_dependency_failure("postgres", "connect", dependency_started_at, error)

@@ -292,6 +292,33 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.jobs.complete("broadcast-1")
         self.assertEqual(await self.jobs.list_pending("broadcast"), {})
 
+    async def test_blocked_coworking_delivery_preserves_subscription_until_private_contact(self) -> None:
+        from aiogram.exceptions import TelegramForbiddenError
+        from aiogram.methods import SendMessage
+
+        await self.users.save_user(42, "Ada", None, "ada")
+        await self.accept_consent(42)
+        await self.coworking.set_coworking_notifications(42, True)
+        bot = AsyncMock()
+        bot.send_message.side_effect = TelegramForbiddenError(
+            method=SendMessage(chat_id=42, text="test"), message="bot was blocked by the user",
+        )
+        service = BroadcastService(self.broadcasts, self.users, AdminAuditService(self.audit), bot)
+        await service.enqueue(
+            actor_id=42, audience="coworking", message="test",
+            run_at=dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1), broadcast_id="coworking_test",
+        )
+        await service.execute("coworking_test")
+        bot.send_message.assert_awaited_once()
+        state = await self.pool.fetchrow(
+            "SELECT coworking,coworking_unavailable_reason FROM subscriptions WHERE id=42"
+        )
+        self.assertEqual(tuple(state), (True, "blocked"))
+        await self.users.save_user(42, "Ada", None, "ada")
+        self.assertEqual(await self.users.get_broadcast_users("coworking"), [])
+        await self.users.save_user(42, "Ada", None, "ada", private_contact=True)
+        self.assertEqual(await self.users.get_broadcast_users("coworking"), [42])
+
     async def test_broadcast_outbox_is_idempotent_and_audited(self) -> None:
         await self.users.save_user(42, "Ada", None, "ada")
         await self.accept_consent(42)
@@ -1043,6 +1070,148 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account.balance, 0)
         self.assertEqual(account.achievement_count, 1)
         self.assertEqual(len(account.entries), 4)
+
+    async def test_concurrent_participation_lock_ordering_has_no_deadlocks(
+        self,
+    ) -> None:
+        for user_id in range(200, 218):
+            await self.users.save_user(user_id, f"LockUser {user_id}", None, None)
+        community_id = await self.pool.fetchval(
+            "SELECT id FROM communities WHERE slug = 'itam'"
+        )
+        event_id = await self.pool.fetchval(
+            """
+            INSERT INTO events (
+                community_id, slug, title, status, participation_policy,
+                capacity, capacity_unit, approval_required,
+                team_registration_enabled, waitlist_enabled
+            ) VALUES ($1, 'lock-ordering-stress', 'Lock ordering stress', 'published',
+                      'limited', 20, 'people', TRUE, TRUE, TRUE)
+            RETURNING id
+            """,
+            community_id,
+        )
+        await self.pool.execute(
+            """
+            INSERT INTO event_occurrences (event_id, starts_at, ends_at)
+            VALUES ($1, CURRENT_TIMESTAMP + interval '2 days', CURRENT_TIMESTAMP + interval '50 hours')
+            """,
+            event_id,
+        )
+        concurrent_pool = await asyncpg.create_pool(
+            host=os.environ["POSTGRES_HOST"],
+            port=int(os.getenv("POSTGRES_PORT", "5432")),
+            database=os.environ["POSTGRES_DB"],
+            user=os.environ["POSTGRES_USER"],
+            password=os.environ["POSTGRES_PASSWORD"],
+            min_size=4,
+            max_size=8,
+        )
+        try:
+            repo = PostgresParticipationRepository(concurrent_pool)
+            app_primary = await repo.apply_individual(
+                event_id=event_id, user_id=201, note="initial", answers={}
+            )
+            team, team_app = await repo.create_team(
+                event_id=event_id,
+                captain_user_id=202,
+                name="LockOrderTeam",
+                note="team-initial",
+                answers={},
+            )
+            withdraw_apps = [
+                await repo.apply_individual(
+                    event_id=event_id, user_id=203 + idx, note="to-withdraw", answers={}
+                )
+                for idx in range(5)
+            ]
+
+            for idx in range(5):
+                results = await asyncio.gather(
+                    repo.review_application(
+                        application_id=app_primary.id,
+                        status="approved" if idx % 2 == 0 else "waitlisted",
+                        reviewed_by=200,
+                        message=None,
+                    ),
+                    repo.update_application(
+                        application_id=app_primary.id,
+                        user_id=201,
+                        note=f"edit-{idx}",
+                        answers={},
+                    ),
+                    repo.review_application(
+                        application_id=team_app.id,
+                        status="approved",
+                        reviewed_by=200,
+                        message=None,
+                    ),
+                    repo.update_application(
+                        application_id=team_app.id,
+                        user_id=202,
+                        note=f"team-edit-{idx}",
+                        answers={},
+                    ),
+                    repo.add_team_member(
+                        team_id=team.id,
+                        user_id=208 + idx,
+                        actor_id=200,
+                    ),
+                    repo.apply_individual(
+                        event_id=event_id,
+                        user_id=213 + idx,
+                        note=f"apply-{idx}",
+                        answers={},
+                    ),
+                    repo.withdraw(
+                        application_id=withdraw_apps[idx].id,
+                        user_id=203 + idx,
+                    ),
+                    repo.review_application(
+                        application_id=withdraw_apps[idx].id,
+                        status="approved",
+                        reviewed_by=200,
+                        message=None,
+                    ),
+                    return_exceptions=True,
+                )
+                for index, outcome in enumerate(results):
+                    self.assertNotIsInstance(
+                        outcome,
+                        asyncpg.DeadlockDetectedError,
+                        f"Deadlock detected in round {idx} task {index}: {outcome!r}",
+                    )
+                    if isinstance(outcome, BaseException):
+                        # Only the racing review_application vs withdraw task may raise ParticipationError.
+                        self.assertEqual(
+                            index,
+                            7,
+                            f"Unexpected error in round {idx} task {index}: {outcome!r}",
+                        )
+                        self.assertIsInstance(outcome, ParticipationError)
+
+            teams = await repo.list_event_teams(event_id=event_id)
+            self.assertEqual(len(teams), 1)
+            self.assertEqual(teams[0].status, "approved")
+            self.assertEqual(
+                set(teams[0].member_user_ids),
+                {202, 208, 209, 210, 211, 212},
+            )
+            statuses = {
+                row["user_id"]: (row["status"], row["note"])
+                for row in await concurrent_pool.fetch(
+                    "SELECT user_id, status, note FROM event_applications WHERE event_id = $1",
+                    event_id,
+                )
+            }
+            self.assertEqual(statuses[201], ("approved", "edit-4"))
+            self.assertEqual(statuses[202], ("approved", "team-edit-4"))
+            for withdrawn_user in range(203, 208):
+                self.assertEqual(statuses[withdrawn_user][0], "withdrawn")
+            for new_applicant in range(213, 218):
+                self.assertEqual(statuses[new_applicant][0], "submitted")
+        finally:
+            await concurrent_pool.close()
 
 
 if __name__ == "__main__":

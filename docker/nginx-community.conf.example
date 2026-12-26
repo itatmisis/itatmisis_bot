@@ -39,6 +39,13 @@ server {
         add_header Cache-Control "no-cache" always;
     }
 
+    location = /app/telegram-web-app.js {
+        proxy_pass http://127.0.0.1:8008;
+        proxy_set_header Host $host;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-cache" always;
+    }
+
     location ~* ^/app/assets/(index\.js|index\.css|AdminView\.js)$ {
         proxy_pass http://127.0.0.1:8008;
         proxy_set_header Host $host;

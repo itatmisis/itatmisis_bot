@@ -6,31 +6,17 @@ import { CatalogEditor, Field, Notice, useAction, useCatalog } from './shared';
 import { RecordList, SubjectForm } from './Student';
 import { Viewer } from './Viewer';
 import { Registry } from './Registry';
+import { AcmReview } from './AcmReview';
+import { isAcmBasis } from './selectionState';
 import { queueNavigation } from './reviewQueue';
+import { Login } from './Login';
 import './credit.css';
 
 function CreditBrand() {
   return <span className="ac-brand"><BrandLogo /><span>Достижения</span></span>;
 }
 
-const pageIcons: Record<string, IconName> = { registry: 'archive', queue: 'trophy', students: 'users', catalog: 'book', exports: 'archive', imports: 'plus', settings: 'calendar', staff: 'admin', notifications: 'bell' };
-
-function Login({ onLogin }: { onLogin: (token: string) => void }) {
-  const [challenge, setChallenge] = useState<{ url: string; poll_token: string; expires_in: number }>();
-  const [expired, setExpired] = useState(false); const action = useAction();
-  useEffect(() => {
-    if (!challenge) return;
-    let active = true, polling = false;
-    const timer = setInterval(async () => {
-      if (polling) return; polling = true;
-      try { const result = await api<{ state: string; token?: string }>('/login/poll', { poll_token: challenge.poll_token }); if (active && result.token) onLogin(result.token); }
-      catch { if (active) setExpired(true); clearInterval(timer); }
-      finally { polling = false; }
-    }, 2500);
-    return () => { active = false; clearInterval(timer); };
-  }, [challenge]);
-  return <main className="ac-root ac-login"><CreditBrand /><div className="ac-card"><span className="ac-login-icon"><Icon name="admin" size={26} /></span><p className="ac-eyebrow">Кабинет комиссии и кафедр</p><h1>Достижения студентов — в одном месте</h1><p>Рассматривайте победы, согласовывайте предметы и готовьте распоряжения.</p><div className="ac-login-actions"><button disabled={action.busy} onClick={() => void action.run(async () => { setExpired(false); setChallenge(await api('/login', {})); })}><Icon name="send" size={18} />{challenge ? 'Начать вход заново' : 'Войти через Telegram'}</button>{challenge && !expired && <><a className="ac-button" href={challenge.url} target="_blank" rel="noreferrer">Подтвердить вход в боте <Icon name="external" size={16} /></a></>}</div>{challenge && !expired && <Notice>Подтвердите вход в Telegram и вернитесь в эту вкладку браузера. Ссылка действует пять минут.</Notice>}{expired && <Notice error>Вход не завершён или ссылка истекла. Начните заново.</Notice>}{action.feedback}<small>Работает в браузере на компьютере и телефоне. Telegram нужен для подтверждения входа. Доступ выдаёт администратор достижений.</small></div></main>;
-}
+const pageIcons: Record<string, IconName> = { registry: 'archive', queue: 'trophy', acm: 'users', students: 'users', catalog: 'book', exports: 'archive', imports: 'plus', settings: 'calendar', staff: 'admin', notifications: 'bell' };
 
 function CatalogPanel({ campaign, admin }: { campaign: number; admin: boolean }) {
   const [kind, setKind] = useState<'course' | 'competition'>('course'), [edit, setEdit] = useState<Catalog | 'new'>(), [query, setQuery] = useState('');
@@ -55,7 +41,7 @@ function StudentProfile({ id, admin, onOpen, onBack }: { id: string; admin: bool
 }
 
 function Cabinet({ boot, reload, logout }: { boot: Bootstrap; reload: () => void; logout: () => void }) {
-  const [campaignId, setCampaignId] = useState(boot.campaigns[0]?.id || 0), [page, setPage] = useState(new URLSearchParams(location.search).get('view') === 'achievements' || boot.access?.role === 'reader' ? 'registry' : 'queue'), [records, setRecords] = useState<RecordItem[]>([]), [students, setStudents] = useState<Student[]>([]), [generation, setGeneration] = useState(0);
+  const [campaignId, setCampaignId] = useState(boot.campaigns[0]?.id || 0), [page, setPage] = useState(new URLSearchParams(location.search).get('view') === 'achievements' || boot.access?.role === 'reader' ? 'registry' : new URLSearchParams(location.search).get('view') === 'acm' ? 'acm' : 'queue'), [records, setRecords] = useState<RecordItem[]>([]), [students, setStudents] = useState<Student[]>([]), [generation, setGeneration] = useState(0);
   const [reviewQueue, setReviewQueue] = useState<string[]>([]);
   const [selected, setSelected] = useState(new URLSearchParams(location.search).get('record') || ''), [profile, setProfile] = useState(''), [subject, setSubject] = useState<{ parent: RecordItem; item?: RecordItem }>(), [query, setQuery] = useState(''), [status, setStatus] = useState(boot.access?.role === 'reader' ? '' : 'review'), [kind, setKind] = useState('all'), [error, setError] = useState('');
   const access = boot.access!, admin = access.role === 'administrator', campaign = boot.campaigns.find(c => c.id === campaignId);
@@ -75,12 +61,15 @@ function Cabinet({ boot, reload, logout }: { boot: Bootstrap; reload: () => void
   function openRecord(id: string) { setReviewQueue(filtered.map(r => r.id)); setSelected(id); }
   const navigation = queueNavigation(reviewQueue, selected);
   const readOnlyMode = new URLSearchParams(location.search).get('view') === 'achievements' || access.role === 'reader';
-  const pages = readOnlyMode ? [['registry', 'Реестр достижений']] : [['registry', 'Просмотр и выгрузка'], ['queue', 'Рассмотрение'], ['students', 'Студенты'], ['catalog', 'Справочники'], ['exports', 'Выгрузки'], ...(admin ? [['imports', 'Списки секций'], ['settings', 'Семестр и комиссия'], ['staff', 'Сотрудники'], ['notifications', 'Уведомления']] : [])];
+  const acmCount = new Set(records.filter(isAcmBasis).map(r => r.student_id)).size;
+  const pages = readOnlyMode ? [['registry', 'Реестр достижений']] : [['registry', 'Просмотр и выгрузка'], ['queue', 'Рассмотрение'], ['acm', 'ACM MISIS' + (acmCount ? ` · ${acmCount}` : '')], ['students', 'Студенты'], ['catalog', 'Справочники'], ['exports', 'Выгрузки'], ...(admin ? [['imports', 'Списки секций'], ['settings', 'Семестр и комиссия'], ['staff', 'Сотрудники'], ['notifications', 'Уведомления']] : [])];
   return <div className={"ac-root ac-portal" + (selected && page !== 'registry' && !subject ? ' ac-portal--reviewing' : '')}><header className="ac-portal-header"><a href="./credit.html" aria-label="Достижения — главная"><CreditBrand /></a><span>Кабинет комиссии и кафедр</span></header><aside className="ac-sidebar"><div className="ac-identity"><span className="ac-identity-icon"><Icon name="user" /></span><div><p>{boot.name}</p><small>{admin ? 'Администратор' : access.role === 'reviewer' ? 'Комиссия' : 'Представитель кафедры'}</small></div></div><nav aria-label="Разделы кабинета">{pages.map(([key, label]) => <button key={key} aria-current={page === key ? 'page' : undefined} onClick={() => navigate(key)}><span className="ac-nav-icon"><Icon name={pageIcons[key]} size={19} /></span><span>{label}</span><Icon name="chevron" size={15} className="ac-nav-chevron" /></button>)}</nav>{readOnlyMode && access.role !== 'reader' && <a className="ac-text-button" href="./credit.html">К кабинету комиссии</a>}<button className="ac-secondary ac-logout" onClick={logout}><Icon name="arrow" size={17} />Выйти</button></aside><main className="ac-main"><div className="ac-topbar"><select aria-label="Семестр" value={campaignId} onChange={e => { setCampaignId(Number(e.target.value)); setSelected(''); setProfile(''); setSubject(undefined); setReviewQueue([]); }}>{!boot.campaigns.length && <option value={0}>Семестр не создан</option>}{boot.campaigns.map(c => <option value={c.id} key={c.id}>{c.title}</option>)}</select><span>{readOnlyMode ? 'Только просмотр и выгрузка' : 'Отдельный кабинет достижений'}</span><button className="ac-secondary" onClick={() => { reload(); refresh(); }}>Обновить</button></div>{error && <Notice error>{error}</Notice>}
+    {page === 'acm' && campaign && !readOnlyMode && <div hidden={!!selected || !!profile || !!subject}><AcmReview key={campaign.id} campaignId={campaign.id} generation={generation} onOpen={id => { const queue = records.filter(isAcmBasis).map(r => r.id); setReviewQueue(queue.includes(id) ? queue : [id]); setSelected(id); }} /></div>}
     {page === 'registry' && campaign ? <Registry key={campaign.id} campaign={campaign} access={access} generation={generation} />
       : subject && campaign ? <SubjectForm campaign={boot.campaigns.find(c => c.id === subject.parent.campaign_id)!} parent={subject.parent} item={subject.item} imported onCancel={() => setSubject(undefined)} onDone={id => { setSubject(undefined); setSelected(id); refresh(); }} />
-      : selected ? <Viewer key={selected} id={selected} staff admin={admin} reviewerId={boot.user_id} position={navigation.index >= 0 ? navigation : undefined} onClose={() => setSelected('')} onProfile={id => { setProfile(id); setSelected(''); }} onChanged={refresh} previous={navigation.previous ? () => setSelected(navigation.previous!) : undefined} next={navigation.next ? () => setSelected(navigation.next!) : undefined} onSubject={admin ? r => { const child = records.find(c => c.parent_id === r.id && !['rejected', 'cancelled'].includes(c.status)); if (child && child.status !== 'revision') setSelected(child.id); else { setSubject({ parent: r, item: child }); setSelected(''); } } : undefined} />
+      : selected ? <Viewer key={selected} id={selected} staff admin={admin} reviewerId={boot.user_id} position={navigation.index >= 0 ? navigation : undefined} onClose={() => setSelected('')} onProfile={id => { setProfile(id); setSelected(''); }} onChanged={refresh} onAcmCheck={!readOnlyMode ? () => navigate('acm') : undefined} previous={navigation.previous ? () => setSelected(navigation.previous!) : undefined} next={navigation.next ? () => setSelected(navigation.next!) : undefined} onSubject={admin ? r => { const child = records.find(c => c.parent_id === r.id && !['rejected', 'cancelled'].includes(c.status)); if (child && child.status !== 'revision') setSelected(child.id); else { setSubject({ parent: r, item: child }); setSelected(''); } } : undefined} />
       : profile ? <StudentProfile id={profile} admin={admin} onOpen={openRecord} onBack={() => setProfile('')} />
+      : page === 'acm' && campaign && !readOnlyMode ? null
       : page === 'staff' && admin ? <StaffSettings />
       : page === 'notifications' && admin ? <NotificationPanel />
       : (page === 'settings' || page === 'new') && admin ? <><button className="ac-secondary" onClick={() => navigate(page === 'new' ? 'settings' : 'new')}>{page === 'new' ? 'К текущему семестру' : '+ Новый семестр'}</button><CampaignSettings key={page + ':' + (campaign?.version || 0)} campaign={page === 'new' ? undefined : campaign} ownId={boot.user_id} onSaved={id => { if (id) { setCampaignId(id); if (page === 'new') setPage('settings'); } reload(); refresh(); }} /></>

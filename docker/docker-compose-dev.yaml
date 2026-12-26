@@ -30,8 +30,8 @@ services:
     image: postgres:15
     restart: unless-stopped
     environment:
-      TZ: GMT+3
-      PGTZ: GMT+3
+      TZ: Europe/Moscow
+      PGTZ: Europe/Moscow
     env_file:
       - ${ITAM_ENV_FILE:-../.env}
     volumes:
@@ -53,6 +53,8 @@ services:
       POSTGRES_PORT: 5432
     volumes:
       - ../scripts:/code/scripts:ro
+      - ../alembic.ini:/code/alembic.ini:ro
+      - ../postgres/alembic:/code/postgres/alembic:ro
       - ../postgres/migrations:/code/postgres/migrations:ro
     command: python3 scripts/migrate.py
     depends_on:

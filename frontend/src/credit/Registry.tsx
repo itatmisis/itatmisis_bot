@@ -34,7 +34,7 @@ export function Registry({ campaign, access, generation }: { campaign: Campaign;
   const directions = [...new Set(records.map(r => groupDirection(r.data.educational_group || r.educational_group)).filter(Boolean))].sort();
   const groups = [...new Set(records.filter(r => !filters.directions.length || filters.directions.includes(groupDirection(r.data.educational_group || r.educational_group))).map(r => normalizedGroup(r.data.educational_group || r.educational_group)))].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
   const candidates = records.filter(r => matchesRegistry(r, { ...filters, student_ids: [] }));
-  const students = [...new Map(candidates.map(r => [r.student_id, { id: r.student_id, name: r.data.name || r.name, group: r.data.educational_group || r.educational_group }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const students = [...new Map(candidates.map(r => [r.student_id, { id: r.student_id, name: r.private_fio || r.data.name || r.name, group: r.data.educational_group || r.educational_group }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   const shownStudents = students.filter(s => (s.name + ' ' + s.group).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')));
   const filtered = records.filter(r => matchesRegistry(r, filters));
   const index = filtered.findIndex(r => r.id === selected);

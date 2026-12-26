@@ -7,6 +7,19 @@ export function isCurrentEvent(event: EventSummary, now = Date.now()): boolean {
     && new Date(event.next_occurrence.ends_at).getTime() > now);
 }
 
+export type AdminEventPeriod = "all" | "active" | "upcoming" | "past" | "undated";
+
+export function matchesAdminPeriod(event: EventSummary, period: AdminEventPeriod, now = Date.now()): boolean {
+  switch (period) {
+    case "all": return true;
+    case "active":
+      return event.status !== "cancelled" && (isCurrentEvent(event, now) || (event.status === "draft" && !event.next_occurrence));
+    case "upcoming": return isCurrentEvent(event, now);
+    case "past": return Boolean(event.next_occurrence) && !isCurrentEvent(event, now);
+    case "undated": return !event.next_occurrence;
+  }
+}
+
 export function compareAdminEvents(left: EventSummary, right: EventSummary, order: EventSortOrder, now: number): number {
   if (order === "upcoming_first") {
     const group = (event: EventSummary) => isCurrentEvent(event, now) ? 0 : event.next_occurrence ? 2 : 1;

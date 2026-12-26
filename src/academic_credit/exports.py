@@ -60,6 +60,247 @@ def matches_selection(record: dict, payload: ExportRequest) -> bool:
     )
 
 
+async def _prepare_export_records(
+    service,
+    db,
+    access: dict[str, Any],
+    payload: ExportRequest,
+    *,
+    is_docx: bool,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    campaign = (
+        await service.campaign(payload.campaign_id, db, lock_mode="SHARE")
+        if is_docx
+        else await service.campaign(payload.campaign_id, db)
+    )
+    if is_docx and not all(
+        campaign["config"].get(k)
+        for k in ("order_date", "order_number", "signatory", "session_label")
+    ):
+        raise CreditError(
+            "Заполните дату, номер, подписанта и наименование сессии в настройках семестра"
+        )
+    raw = await db.fetch(
+        """SELECT r.*, s.user_id, s.name, s.educational_group, s.department,
+                  c.title AS campaign_title
+        FROM ac_records r
+        JOIN ac_students s ON s.id = r.student_id
+        JOIN ac_campaigns c ON c.id = r.campaign_id
+        WHERE ($1::bigint IS NULL OR r.campaign_id = $1)
+          AND r.kind = $2
+          AND r.status <> 'draft'
+        ORDER BY s.name, r.id"""
+        + (" FOR UPDATE OF r" if is_docx else ""),
+        None if payload.all_campaigns else payload.campaign_id,
+        "subject" if is_docx else "achievement",
+    )
+    candidates: list[dict[str, Any]] = []
+    for raw_row in raw:
+        record = rowdict(raw_row)
+        if not service.in_scope(access, record):
+            continue
+        if (
+            access["role"] == "reader"
+            and not access.get("all_submissions", False)
+            and record["status"] not in ("approved", "finalized")
+        ):
+            continue
+        if is_docx and record["status"] not in ("approved", "finalized"):
+            continue
+        if (
+            payload.status
+            and record["status"] != payload.status
+            or payload.source
+            and record["source"] != payload.source
+        ):
+            continue
+        candidates.append(record)
+    published_candidates = await service.published_many(candidates, db)
+    records = [r for r in published_candidates if matches_selection(r, payload)]
+    if not records:
+        raise CreditError("Нет подходящих записей для выгрузки")
+
+    if is_docx:
+        parent_ids = list({r["parent_id"] for r in records})
+        parent_rows = await db.fetch(
+            """SELECT p.id, p.status, p.source, p.data->>'achievement_type' AS achievement_type,
+                      ch.participation, ch.attendance, ch.practice
+               FROM ac_records p LEFT JOIN ac_acm_checks ch
+                 ON ch.campaign_id=p.campaign_id AND ch.student_id=p.student_id
+               WHERE p.id = ANY($1::uuid[])""",
+            parent_ids,
+        )
+        parents = {str(row["id"]): row for row in parent_rows}
+
+        to_finalize = [r for r in records if r["status"] != "finalized"]
+        course_ids = list({UUID(str(r["data"]["course_id"])) for r in to_finalize})
+        course_rows = (
+            await db.fetch(
+                "SELECT id, verified, version FROM ac_catalog WHERE id = ANY($1::uuid[])",
+                course_ids,
+            )
+            if course_ids
+            else []
+        )
+        courses_by_id = {str(row["id"]): dict(row) for row in course_rows}
+
+        restricted = [r for r in to_finalize if r["data"]["course"]["restricted"]]
+        if restricted:
+            check_rows = await db.fetch(
+                """SELECT c.record_id, c.version
+                FROM ac_checks c
+                JOIN unnest($1::uuid[], $2::integer[]) AS req(id, version)
+                  ON c.record_id = req.id AND c.version = req.version""",
+                [r["id"] for r in restricted],
+                [r["version"] for r in restricted],
+            )
+            checked_keys = {
+                (str(row["record_id"]), row["version"]) for row in check_rows
+            }
+        else:
+            checked_keys = set()
+
+        for record in records:
+            parent = parents.get(str(record["parent_id"]))
+            if parent is None:
+                raise CreditError("Запись не найдена", 404)
+            if parent["status"] != "approved":
+                raise CreditError("В реестре есть неподтверждённое основание")
+            if record["status"] != "finalized":
+                from academic_credit.acm import condition_gate
+                gate = condition_gate(record, {
+                    "kind": "achievement", "source": parent["source"],
+                    "data": {"achievement_type": parent["achievement_type"]},
+                }, parent)
+                if gate and gate["blocked"]:
+                    raise CreditError(record["name"] + ": " + gate["message"])
+                course = courses_by_id.get(str(UUID(str(record["data"]["course_id"]))))
+                if (
+                    not course
+                    or not course["verified"]
+                    or course["version"] != record["data"]["course_version"]
+                ):
+                    raise CreditError(
+                        "Перед выпуском проверьте актуальность условий предмета"
+                    )
+                if (
+                    record["data"]["course"]["restricted"]
+                    and (str(record["id"]), record["version"]) not in checked_keys
+                ):
+                    raise CreditError(
+                        "Не подтверждено выполнение специальных условий"
+                    )
+            record["appendix"] = appendix(record["source"], record["data"])
+
+        await db.execute(
+            "UPDATE ac_records SET status='finalized' WHERE id = ANY($1::uuid[])",
+            [r["id"] for r in records],
+        )
+    else:
+        linked_rows = await db.fetch(
+            """SELECT DISTINCT ON (parent_id) *
+            FROM ac_records
+            WHERE parent_id = ANY($1::uuid[])
+              AND status NOT IN ('draft', 'cancelled', 'rejected')
+            ORDER BY parent_id, updated_at DESC""",
+            [r["id"] for r in records],
+        )
+        if linked_rows:
+            linked_records = await service.published_many(
+                [rowdict(row) for row in linked_rows], db
+            )
+            linked_by_parent = {
+                str(item["parent_id"]): item for item in linked_records
+            }
+            for record in records:
+                linked = linked_by_parent.get(str(record["id"]))
+                if linked and (
+                    access["role"] != "reader"
+                    or access.get("all_submissions", False)
+                    or linked["status"] in ("approved", "finalized")
+                ):
+                    record["data"] = {
+                        **record["data"],
+                        "course": linked["data"].get("course", {}),
+                    }
+
+    all_file_ids: list[UUID] = []
+    seen_file_ids: set[UUID] = set()
+    for record in records:
+        for raw_file_id in record["data"].get("file_ids", []):
+            file_uuid = UUID(str(raw_file_id))
+            if file_uuid not in seen_file_ids:
+                seen_file_ids.add(file_uuid)
+                all_file_ids.append(file_uuid)
+    if all_file_ids:
+        file_rows = await db.fetch(
+            "SELECT * FROM ac_files WHERE id = ANY($1::uuid[])",
+            all_file_ids,
+        )
+        files_by_id = {str(f["id"]): dict(f) for f in file_rows}
+    else:
+        files_by_id = {}
+    for record in records:
+        categories = record["data"].get("file_categories", {})
+        record_file_keys = dict.fromkeys(
+            str(UUID(str(raw_id))) for raw_id in record["data"].get("file_ids", [])
+        )
+        record["files"] = [
+            {
+                **files_by_id[file_key],
+                "category": categories.get(
+                    file_key, files_by_id[file_key]["category"]
+                ),
+            }
+            for file_key in record_file_keys
+            if file_key in files_by_id
+        ]
+
+    if not is_docx:
+        await service.attach_ai_recommendations(records, db)
+    return campaign, records
+
+
+async def _persist_export_job(
+    service,
+    db,
+    user,
+    payload: ExportRequest,
+    campaign: dict[str, Any],
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    identifier = uuid4()
+    snapshot: dict[str, Any] = {
+        "campaign": campaign,
+        "records": records,
+        "template_version": 1,
+        "filters": payload.model_dump(mode="json"),
+    }
+    if payload.format == "docx":
+        template = (Path(__file__).parent / "templates" / "order.docx").read_bytes()
+        snapshot["template_base64"] = base64.b64encode(template).decode("ascii")
+        snapshot["template_sha256"] = hashlib.sha256(template).hexdigest()
+    await db.execute(
+        "INSERT INTO ac_exports(id,campaign_id,actor_id,format,snapshot) VALUES($1,$2,$3,$4,$5::jsonb)",
+        identifier,
+        payload.campaign_id,
+        user.id,
+        payload.format,
+        dump(snapshot),
+    )
+    await service.audit(
+        db,
+        user.id,
+        "export.requested",
+        data={
+            "export_id": str(identifier),
+            "format": payload.format,
+            "count": len(records),
+        },
+    )
+    return {"id": identifier, "state": "pending", "count": len(records)}
+
+
 async def request_export(service, user, payload: ExportRequest):
     access = await service.require_staff(user, admin=payload.format == "docx")
     if payload.format == "docx" and payload.all_campaigns:
@@ -70,122 +311,26 @@ async def request_export(service, user, payload: ExportRequest):
         and not access["can_download"]
     ):
         raise CreditError("Нет права скачивать материалы", 403)
-    async with service.pool.acquire() as db, db.transaction():
-        campaign = await service.campaign(payload.campaign_id, db, True)
-        if payload.format == "docx" and not all(
-            campaign["config"].get(k)
-            for k in ("order_date", "order_number", "signatory", "session_label")
-        ):
-            raise CreditError(
-                "Заполните дату, номер, подписанта и наименование сессии в настройках семестра"
+    is_docx = payload.format == "docx"
+    async with service.pool.acquire() as db:
+        if is_docx:
+            # Build and freeze order data within a single write transaction.
+            async with db.transaction():
+                campaign, records = await _prepare_export_records(
+                    service, db, access, payload, is_docx=True
+                )
+                return await _persist_export_job(
+                    service, db, user, payload, campaign, records
+                )
+        # Read-only exports take a consistent MVCC snapshot without row locks.
+        async with db.transaction(isolation="repeatable_read", readonly=True):
+            campaign, records = await _prepare_export_records(
+                service, db, access, payload, is_docx=False
             )
-        # Build and freeze the same data within the campaign transaction.
-        raw = await db.fetch(
-            """SELECT r.*,s.user_id,s.name,s.educational_group,s.department
-            ,c.title AS campaign_title FROM ac_records r JOIN ac_students s ON s.id=r.student_id
-            JOIN ac_campaigns c ON c.id=r.campaign_id WHERE ($1::bigint IS NULL OR r.campaign_id=$1)
-            AND r.kind=$2 AND r.status<>'draft' ORDER BY s.name,r.id FOR UPDATE OF r""",
-            None if payload.all_campaigns else payload.campaign_id,
-            "subject" if payload.format == "docx" else "achievement",
-        )
-        records = []
-        for r in raw:
-            record = await service.published(rowdict(r), db)
-            if not service.in_scope(access, record):
-                continue
-            if not matches_selection(record, payload):
-                continue
-            if access["role"] == "reader" and not access.get("all_submissions", False) and record["status"] not in (
-                "approved",
-                "finalized",
-            ):
-                continue
-            if payload.format == "docx" and record["status"] not in (
-                "approved",
-                "finalized",
-            ):
-                continue
-            if (
-                payload.status
-                and record["status"] != payload.status
-                or payload.source
-                and record["source"] != payload.source
-            ):
-                continue
-            if payload.format == "docx":
-                parent = await service.record(record["parent_id"], db)
-                if parent["status"] != "approved":
-                    raise CreditError("В реестре есть неподтверждённое основание")
-                if record["status"] != "finalized":
-                    course = await db.fetchrow(
-                        "SELECT verified,version FROM ac_catalog WHERE id=$1",
-                        UUID(record["data"]["course_id"]),
-                    )
-                    if (
-                        not course
-                        or not course["verified"]
-                        or course["version"] != record["data"]["course_version"]
-                    ):
-                        raise CreditError(
-                            "Перед выпуском проверьте актуальность условий предмета"
-                        )
-                    if record["data"]["course"]["restricted"] and not await db.fetchval(
-                        "SELECT 1 FROM ac_checks WHERE record_id=$1 AND version=$2",
-                        record["id"],
-                        record["version"],
-                    ):
-                        raise CreditError(
-                            "Не подтверждено выполнение специальных условий"
-                        )
-                record["appendix"] = appendix(record["source"], record["data"])
-                await db.execute(
-                    "UPDATE ac_records SET status='finalized' WHERE id=$1", record["id"]
-                )
-            else:
-                linked = await db.fetchrow(
-                    "SELECT * FROM ac_records WHERE parent_id=$1 AND status NOT IN ('draft','cancelled','rejected') ORDER BY updated_at DESC LIMIT 1",
-                    record["id"],
-                )
-                if linked:
-                    linked = await service.published(rowdict(linked), db)
-                    if access["role"] != "reader" or access.get("all_submissions", False) or linked["status"] in ("approved", "finalized"):
-                        record["data"]["course"] = linked["data"].get("course", {})
-            file_ids = [UUID(i) for i in record["data"].get("file_ids", [])]
-            record["files"] = [
-                {**dict(f), "category": record["data"].get("file_categories", {}).get(str(f["id"]), f["category"])}
-                for f in await db.fetch("SELECT * FROM ac_files WHERE id=ANY($1::uuid[])", file_ids)
-            ]
-            records.append(record)
-        if payload.format != "docx":
-            await service.attach_ai_recommendations(records, db)
-        if not records:
-            raise CreditError("Нет подходящих записей для выгрузки")
-        identifier = uuid4()
-        snapshot = {"campaign": campaign, "records": records, "template_version": 1,
-                    "filters": payload.model_dump(mode="json")}
-        if payload.format == "docx":
-            template = (Path(__file__).parent / "templates" / "order.docx").read_bytes()
-            snapshot["template_base64"] = base64.b64encode(template).decode("ascii")
-            snapshot["template_sha256"] = hashlib.sha256(template).hexdigest()
-        await db.execute(
-            "INSERT INTO ac_exports(id,campaign_id,actor_id,format,snapshot) VALUES($1,$2,$3,$4,$5::jsonb)",
-            identifier,
-            payload.campaign_id,
-            user.id,
-            payload.format,
-            dump(snapshot),
-        )
-        await service.audit(
-            db,
-            user.id,
-            "export.requested",
-            data={
-                "export_id": str(identifier),
-                "format": payload.format,
-                "count": len(records),
-            },
-        )
-        return {"id": identifier, "state": "pending", "count": len(records)}
+        async with db.transaction():
+            return await _persist_export_job(
+                service, db, user, payload, campaign, records
+            )
 
 
 def safe_name(value: str) -> str:

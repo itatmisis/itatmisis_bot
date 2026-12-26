@@ -66,7 +66,7 @@ class AdminEventExportTests(unittest.IsolatedAsyncioTestCase):
             created_at=submitted_at,
         )
         repository = SimpleNamespace(
-            get_event_scope=AsyncMock(return_value=(1, None, None)),
+            get_event_scope=AsyncMock(return_value=(1, None, None, None)),
             list_event_applications=AsyncMock(return_value=[application]),
         )
         service = SimpleNamespace(repository=repository)
@@ -133,7 +133,7 @@ class AdminEventExportTests(unittest.IsolatedAsyncioTestCase):
             created_at=datetime(2026, 9, 5, 12, 30, tzinfo=UTC),
         )
         repository = SimpleNamespace(
-            get_event_scope=AsyncMock(return_value=(1, None, None)),
+            get_event_scope=AsyncMock(return_value=(1, None, None, None)),
             list_event_applications=AsyncMock(return_value=[application]),
         )
         service = SimpleNamespace(repository=repository)
@@ -183,7 +183,7 @@ class AdminEventExportTests(unittest.IsolatedAsyncioTestCase):
             starts_at=checked_in_at,
         )
         repository = SimpleNamespace(
-            get_occurrence_scope=AsyncMock(return_value=(1, 13, None, None)),
+            get_occurrence_scope=AsyncMock(return_value=(1, 13, None, None, None)),
             list_attendance_for_export=AsyncMock(return_value=[record]),
         )
         service = SimpleNamespace(repository=repository)

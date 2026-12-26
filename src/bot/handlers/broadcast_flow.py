@@ -24,6 +24,21 @@ from .broadcast_views import get_correct_back_callback
 router: tp.Final[Router] = Router(name="broadcast-flow")
 
 
+def _cancel_broadcast_keyboard(audience: str) -> types.InlineKeyboardMarkup:
+    return types.InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                types.InlineKeyboardButton(
+                    text=_("❌ Отмена"),
+                    callback_data=BroadcastCallback(
+                        action="reject", auditory=audience
+                    ).pack(),
+                )
+            ]
+        ]
+    )
+
+
 @router.callback_query(
     BroadcastCallback.filter(F.action == "menu"), BroadcastAccessFilter()
 )
@@ -68,7 +83,10 @@ async def broadcast_input_text(
             "request_id": secrets.token_hex(4),
         }
     )
-    await callback.message.edit_text(message)
+    await callback.message.edit_text(
+        message,
+        reply_markup=_cancel_broadcast_keyboard(callback_data.auditory),
+    )
     await callback.answer()
 
 
@@ -83,6 +101,15 @@ async def broadcast_input_date_or_confirm(
     if not isinstance(audience, str) or not isinstance(message.text, str):
         await state.clear()
         await message.answer(_("Не удалось продолжить рассылку. Начните заново."))
+        return
+    if message.text.startswith("/"):
+        await message.answer(
+            _(
+                "Текст рассылки не может начинаться с команды «/». "
+                "Введите обычный текст или нажмите «Отмена»."
+            ),
+            reply_markup=_cancel_broadcast_keyboard(audience),
+        )
         return
     await state.update_data(text=message.text)
     if action == "send":
@@ -99,7 +126,10 @@ async def broadcast_input_date_or_confirm(
         return
     if action == "schedule":
         await state.set_state(BroadcastStates.get_date)
-        await message.answer(_("Введите дату и время в формате YYYY-MM-DD HH:MM"))
+        await message.answer(
+            _("Введите дату и время в формате YYYY-MM-DD HH:MM"),
+            reply_markup=_cancel_broadcast_keyboard(audience),
+        )
         return
     await state.clear()
     await message.answer(_("Не удалось продолжить рассылку. Начните заново."))

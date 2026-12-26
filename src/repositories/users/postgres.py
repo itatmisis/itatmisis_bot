@@ -99,7 +99,9 @@ class UserRepositoryPostgres(UserRepositoryBase):
             )
 
     async def _get_user_admin_rights(
-        self, connection: asyncpg.Connection, tg_id: int
+        self,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        tg_id: int,
     ) -> AdminRights:
         rows = await connection.fetch(
             """
@@ -180,6 +182,12 @@ class UserRepositoryPostgres(UserRepositoryBase):
             FROM telegram_users AS tg
             LEFT JOIN profiles AS pr ON tg.id = pr.user_id
             WHERE tg.timestamp > $1
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = tg.id
+                    AND pdc.revoked_at IS NULL
+              )
             ORDER BY tg.timestamp
             """,
             timestamp_bound,
@@ -222,6 +230,8 @@ class UserRepositoryPostgres(UserRepositoryBase):
         username: str | None,
         is_premium: bool = False,
         language_code: str = "ru",
+        *,
+        private_contact: bool = False,
     ) -> None:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
@@ -252,9 +262,14 @@ class UserRepositoryPostgres(UserRepositoryBase):
                 await connection.execute(
                     """
                     INSERT INTO subscriptions (id) VALUES ($1)
-                    ON CONFLICT (id) DO NOTHING
+                    ON CONFLICT (id) DO UPDATE
+                    SET coworking_unavailable_reason = NULL,
+                        coworking_delivery_updated_at = clock_timestamp()
+                    WHERE $2 AND (subscriptions.coworking
+                        OR subscriptions.coworking_unavailable_reason IS NOT NULL)
                     """,
                     tg_id,
+                    private_contact,
                 )
 
     async def is_admin(self, tg_id: int) -> bool:
@@ -365,6 +380,24 @@ class UserRepositoryPostgres(UserRepositoryBase):
                 if invite["expired"]:
                     raise ValueError("Invite code expired")
 
+                await connection.fetchrow(
+                    "SELECT id FROM telegram_users WHERE id = $1 FOR UPDATE",
+                    user_id,
+                )
+                is_external_consultant = await connection.fetchval(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM community_role_assignments
+                        WHERE user_id = $1 AND role = 'external_consultant'
+                    )
+                    """,
+                    user_id,
+                )
+                if is_external_consultant:
+                    raise ValueError(
+                        "Роль внешнего консультанта нельзя совмещать с правами администратора"
+                    )
+
                 await connection.execute(
                     """
                     UPDATE admin_invite_codes
@@ -473,6 +506,7 @@ class UserRepositoryPostgres(UserRepositoryBase):
                 FROM subscriptions AS subscription
                 LEFT JOIN profiles AS profile ON profile.user_id = subscription.id
                 WHERE subscription.coworking = TRUE
+                  AND subscription.coworking_unavailable_reason IS NULL
                   AND ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
                   AND (
                       EXISTS (

@@ -139,6 +139,9 @@ class AttendanceResult(BaseModel):
     checked_in_at: datetime
     awarded_points: int
     already_checked_in: bool
+    # Snapshotted with the mutation, never exposed in the public API response.
+    tracking_community_id: int | None = Field(default=None, exclude=True)
+    has_active_application: bool = Field(default=False, exclude=True)
 
 
 class PointsEntry(BaseModel):
@@ -278,7 +281,7 @@ class AttendanceRepository(Protocol):
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         ...
 
     async def self_check_in(

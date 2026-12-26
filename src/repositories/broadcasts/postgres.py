@@ -89,7 +89,7 @@ class BroadcastRepositoryPostgres:
 
     @staticmethod
     async def _recipient_count(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         audience: str,
         filters: dict[str, object] | None = None,
     ) -> int:
@@ -155,6 +155,7 @@ class BroadcastRepositoryPostgres:
                     LEFT JOIN profiles AS profile
                       ON profile.user_id = subscription.id
                     WHERE subscription.coworking = TRUE
+                      AND subscription.coworking_unavailable_reason IS NULL
                       AND ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
                       AND (
                           EXISTS (
@@ -202,7 +203,7 @@ class BroadcastRepositoryPostgres:
 
     @staticmethod
     async def _recipient_ids(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         audience: str,
         filters: dict[str, object],
     ) -> list[int]:
@@ -493,6 +494,7 @@ class BroadcastRepositoryPostgres:
                     excluded_count,
                     ttl_seconds,
                 )
+        assert row is not None
         values = dict(row)
         if isinstance(values["filters"], str):
             values["filters"] = json.loads(values["filters"])
@@ -785,7 +787,7 @@ class BroadcastRepositoryPostgres:
 
     @staticmethod
     async def enqueue_explicit_in_transaction(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         broadcast_id: str,
         actor_id: int | None,
@@ -883,6 +885,193 @@ class BroadcastRepositoryPostgres:
         return True
 
 
+
+    async def cancel_many(self, broadcast_ids: list[str]) -> int:
+        unique_ids = sorted(set(broadcast_ids))
+        if not unique_ids:
+            return 0
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                return await self._cancel_many_in_transaction(connection, unique_ids)
+
+    @staticmethod
+    async def _cancel_many_in_transaction(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        broadcast_ids: list[str],
+    ) -> int:
+        rows = await connection.fetch(
+            """
+            UPDATE broadcasts
+            SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+            WHERE id = ANY($1::text[]) AND status = 'queued'
+            RETURNING id
+            """,
+            broadcast_ids,
+        )
+        cancelled_ids = [str(row["id"]) for row in rows]
+        if cancelled_ids:
+            await connection.execute(
+                """
+                DELETE FROM scheduled_jobs
+                WHERE id = ANY($1::text[]) AND status = 'pending'
+                """,
+                cancelled_ids,
+            )
+        return len(cancelled_ids)
+
+    async def enqueue_explicit_batch(
+        self,
+        *,
+        actor_id: int | None,
+        items: list[tuple[str, int, str, datetime]],
+        disable_notification: bool = False,
+        is_test: bool = False,
+    ) -> list[str]:
+        if not items:
+            return []
+        async with self.pool.acquire() as connection, connection.transaction():
+            return await self._enqueue_explicit_batch_in_transaction(
+                connection,
+                actor_id=actor_id,
+                items=items,
+                disable_notification=disable_notification,
+                is_test=is_test,
+            )
+
+    async def replace_reminders(
+        self,
+        *,
+        cancel_ids: list[str],
+        items: list[tuple[str, int, str, datetime]],
+        actor_id: int | None,
+        disable_notification: bool = False,
+    ) -> list[str]:
+        unique_cancel_ids = sorted(set(cancel_ids))
+        if not unique_cancel_ids and not items:
+            return []
+        async with self.pool.acquire() as connection, connection.transaction():
+            if unique_cancel_ids:
+                await self._cancel_many_in_transaction(connection, unique_cancel_ids)
+            if not items:
+                return []
+            return await self._enqueue_explicit_batch_in_transaction(
+                connection,
+                actor_id=actor_id,
+                items=items,
+                disable_notification=disable_notification,
+            )
+
+    @staticmethod
+    async def _enqueue_explicit_batch_in_transaction(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        *,
+        actor_id: int | None,
+        items: list[tuple[str, int, str, datetime]],
+        disable_notification: bool = False,
+        is_test: bool = False,
+    ) -> list[str]:
+        deduped: dict[str, tuple[str, int, str, datetime]] = {}
+        for broadcast_id, user_id, message, run_at in items:
+            if user_id > 0:
+                deduped[broadcast_id] = (broadcast_id, user_id, message, run_at)
+        if not deduped:
+            return []
+        candidates = sorted({user_id for _, user_id, _, _ in deduped.values()})
+        consent_rows = await connection.fetch(
+            """
+            SELECT candidate.user_id
+            FROM unnest($1::bigint[]) AS candidate(user_id)
+            WHERE EXISTS (
+                SELECT 1
+                FROM personal_data_consents AS consent
+                WHERE consent.user_id = candidate.user_id
+                  AND consent.consent_version = $2
+                  AND consent.revoked_at IS NULL
+            )
+            """,
+            candidates,
+            PERSONAL_DATA_CONSENT_VERSION,
+        )
+        consented = {int(row["user_id"]) for row in consent_rows}
+        eligible = [item for item in deduped.values() if item[1] in consented]
+        if not eligible:
+            return []
+        ids = [item[0] for item in eligible]
+        messages = [item[2] for item in eligible]
+        run_ats = [item[3] for item in eligible]
+        inserted_rows = await connection.fetch(
+            """
+            INSERT INTO broadcasts (
+                id, created_by, audience, message,
+                disable_notification, scheduled_at, recipient_count,
+                is_test
+            )
+            SELECT item.id, $4, 'explicit', item.message, $5, item.run_at, 1, $6
+            FROM unnest($1::text[], $2::text[], $3::timestamptz[])
+              AS item(id, message, run_at)
+            ON CONFLICT (id) DO UPDATE
+            SET created_by = EXCLUDED.created_by,
+                message = EXCLUDED.message,
+                disable_notification = EXCLUDED.disable_notification,
+                scheduled_at = EXCLUDED.scheduled_at,
+                status = 'queued',
+                recipient_count = EXCLUDED.recipient_count,
+                sent_count = 0,
+                failed_count = 0,
+                started_at = NULL,
+                completed_at = NULL,
+                updated_at = CURRENT_TIMESTAMP,
+                is_test = EXCLUDED.is_test
+            WHERE broadcasts.status IN ('queued', 'cancelled')
+              AND broadcasts.id LIKE 'community:reminder:%'
+              AND broadcasts.idempotency_key IS DISTINCT FROM 'operator-hold:' || broadcasts.id
+            RETURNING id
+            """,
+            ids,
+            messages,
+            run_ats,
+            actor_id,
+            disable_notification,
+            is_test,
+        )
+        inserted_ids = {str(row["id"]) for row in inserted_rows}
+        if not inserted_ids:
+            return []
+        created_items = [item for item in eligible if item[0] in inserted_ids]
+        created_ids = [item[0] for item in created_items]
+        created_user_ids = [item[1] for item in created_items]
+        created_run_ats = [item[3] for item in created_items]
+        await connection.execute(
+            """
+            INSERT INTO broadcast_deliveries (broadcast_id, user_id)
+            SELECT item.broadcast_id, item.user_id
+            FROM unnest($1::text[], $2::bigint[]) AS item(broadcast_id, user_id)
+            ON CONFLICT (broadcast_id, user_id) DO NOTHING
+            """,
+            created_ids,
+            created_user_ids,
+        )
+        await connection.execute(
+            """
+            INSERT INTO scheduled_jobs (id, kind, run_at, payload)
+            SELECT item.id, 'broadcast', item.run_at,
+                   jsonb_build_object('broadcast_id', item.id)
+            FROM unnest($1::text[], $2::timestamptz[]) AS item(id, run_at)
+            ON CONFLICT (id) DO UPDATE
+            SET kind = EXCLUDED.kind,
+                run_at = EXCLUDED.run_at,
+                payload = EXCLUDED.payload,
+                status = 'pending',
+                attempts = 0,
+                locked_at = NULL,
+                last_error = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE scheduled_jobs.status IN ('pending', 'failed')
+            """,
+            created_ids,
+            created_run_ats,
+        )
+        return created_ids
 
     async def cancel(self, broadcast_id: str) -> bool:
         async with self.pool.acquire() as connection:
@@ -1270,6 +1459,34 @@ class BroadcastRepositoryPostgres:
                     broadcast_id,
                     PERSONAL_DATA_CONSENT_VERSION,
                 )
+                # Another run can learn of a block after this audience was frozen.
+                # Keep terminal failures intact for finish() and never cancel a live send.
+                await connection.execute(
+                    """
+                    UPDATE broadcast_deliveries AS d
+                    SET status = 'skipped', locked_at = NULL,
+                        last_error = 'coworking_recipient_ineligible'
+                    FROM broadcasts AS b
+                    WHERE d.broadcast_id = $1 AND b.id = d.broadcast_id
+                      AND b.audience = 'coworking' AND NOT b.is_test
+                      AND (
+                          d.status = 'pending'
+                          OR (d.status = 'failed' AND d.attempts < $2
+                              AND NOT COALESCE(d.last_error LIKE 'terminal:%'
+                                  OR d.last_error = 'TelegramForbiddenError', FALSE))
+                          OR (d.status = 'sending'
+                              AND d.locked_at < CURRENT_TIMESTAMP - ($3 * INTERVAL '1 second'))
+                      )
+                      AND NOT EXISTS (
+                          SELECT FROM subscriptions AS s
+                          WHERE s.id = d.user_id AND s.coworking
+                            AND s.coworking_unavailable_reason IS NULL
+                      )
+                    """,
+                    broadcast_id,
+                    max_attempts,
+                    stale_after_seconds,
+                )
                 rows = await connection.fetch(
                     """
                     WITH candidates AS (
@@ -1297,7 +1514,7 @@ class BroadcastRepositoryPostgres:
                     SET
                         status = 'sending',
                         attempts = attempts + 1,
-                        locked_at = CURRENT_TIMESTAMP,
+                        locked_at = statement_timestamp(),
                         last_error = NULL
                     FROM candidates
                     WHERE
@@ -1331,6 +1548,39 @@ class BroadcastRepositoryPostgres:
         )
 
     async def mark_failed(self, broadcast_id: str, user_id: int, error: str) -> None:
+        if error in {
+            "terminal:recipient_unavailable:blocked",
+            "terminal:recipient_unavailable:deactivated",
+        }:
+            # Record the failed attempt and pause delivery atomically. A private
+            # interaction after this attempt began wins over a late error response.
+            await self.pool.execute(
+                """
+                WITH attempt AS (
+                    SELECT broadcast_id, user_id, locked_at
+                    FROM broadcast_deliveries
+                    WHERE broadcast_id = $1 AND user_id = $2 AND status = 'sending'
+                    FOR UPDATE
+                ), failed AS (
+                    UPDATE broadcast_deliveries AS d
+                    SET status = 'failed', locked_at = NULL, last_error = $3
+                    FROM attempt AS a
+                    WHERE d.broadcast_id = a.broadcast_id AND d.user_id = a.user_id
+                    RETURNING a.broadcast_id, a.user_id, a.locked_at
+                )
+                UPDATE subscriptions AS s
+                SET coworking_unavailable_reason = split_part($3, ':', 3),
+                    coworking_delivery_updated_at = clock_timestamp()
+                FROM failed AS f JOIN broadcasts AS b ON b.id = f.broadcast_id
+                WHERE s.id = f.user_id AND b.audience = 'coworking' AND NOT b.is_test
+                  AND (s.coworking_delivery_updated_at IS NULL
+                       OR s.coworking_delivery_updated_at <= f.locked_at)
+                """,
+                broadcast_id,
+                user_id,
+                error,
+            )
+            return
         await self.pool.execute(
             """
             UPDATE broadcast_deliveries
@@ -1340,6 +1590,42 @@ class BroadcastRepositoryPostgres:
             broadcast_id,
             user_id,
             error[:2000],
+        )
+
+    async def requeue_delivery(
+        self,
+        broadcast_id: str,
+        user_id: int,
+        *,
+        error: str | None = None,
+    ) -> None:
+        await self.pool.execute(
+            """
+            UPDATE broadcast_deliveries
+            SET
+                status = 'pending',
+                attempts = GREATEST(attempts - 1, 0),
+                locked_at = NULL,
+                last_error = $3
+            WHERE broadcast_id = $1 AND user_id = $2 AND status = 'sending'
+            """,
+            broadcast_id,
+            user_id,
+            error[:2000] if error is not None else None,
+        )
+
+    async def release_scheduled_job(self, broadcast_id: str) -> None:
+        await self.pool.execute(
+            """
+            UPDATE scheduled_jobs
+            SET
+                status = 'pending',
+                attempts = GREATEST(attempts - 1, 0),
+                locked_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1 AND status = 'running'
+            """,
+            broadcast_id,
         )
 
     async def finish(self, broadcast_id: str, max_attempts: int) -> tuple[int, int]:

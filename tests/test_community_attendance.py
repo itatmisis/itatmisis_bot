@@ -42,8 +42,8 @@ class FakeAttendanceRepository:
 
     async def get_occurrence_scope(
         self, occurrence_id: int
-    ) -> tuple[int, int, None, None]:
-        return 1, 2, None, None
+    ) -> tuple[int, int, None, None, None]:
+        return 1, 2, None, None, None
 
     async def self_check_in(
         self, *, payload: object, user_id: int, now: datetime

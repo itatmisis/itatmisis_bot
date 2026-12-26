@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from utils.profanity import validate_clean_text
+
 from .collaboration import (
     CAN_HELP_WITH_OPTIONS,
     LOOKING_FOR_OPTIONS,
@@ -41,6 +43,36 @@ class ProfileUpdate(BaseModel):
     @classmethod
     def can_help_with_is_supported(cls, value: list[str] | None) -> list[str] | None:
         return normalize_selection(value, CAN_HELP_WITH_OPTIONS)
+
+    @field_validator("public_name")
+    @classmethod
+    def _validate_public_name(cls, value: str | None) -> str | None:
+        return validate_clean_text(value, field_label="Отображаемое имя")
+
+    @field_validator("fio")
+    @classmethod
+    def _validate_fio(cls, value: str | None) -> str | None:
+        return validate_clean_text(value, field_label="ФИО", strict=False)
+
+    @field_validator("educational_group")
+    @classmethod
+    def _validate_educational_group(cls, value: str | None) -> str | None:
+        return validate_clean_text(value, field_label="Учебная группа")
+
+    @field_validator("bio")
+    @classmethod
+    def _validate_bio(cls, value: str | None) -> str | None:
+        return validate_clean_text(value, field_label="Описание профиля")
+
+    @field_validator("communication_topics")
+    @classmethod
+    def _validate_communication_topics(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return [
+            validate_clean_text(topic, field_label="Тема общения") or ""
+            for topic in value
+        ]
 
 
 class ProfileVisibilityDecision(BaseModel):

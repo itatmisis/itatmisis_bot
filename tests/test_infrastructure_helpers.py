@@ -3,7 +3,9 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -13,9 +15,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def module(name, filename):
     spec = importlib.util.spec_from_file_location(name, ROOT / "deploy" / filename)
-    loaded = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(loaded)
-    return loaded
+    assert spec is not None and spec.loader is not None
+    injected_fcntl = False
+    if "fcntl" not in sys.modules and importlib.util.find_spec("fcntl") is None:
+        stub = types.ModuleType("fcntl")
+        stub.LOCK_EX = 2  # type: ignore[attr-defined]
+        stub.LOCK_NB = 4  # type: ignore[attr-defined]
+        stub.LOCK_UN = 8  # type: ignore[attr-defined]
+        stub.flock = lambda *_args, **_kwargs: None  # type: ignore[attr-defined]
+        sys.modules["fcntl"] = stub
+        injected_fcntl = True
+    try:
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return loaded
+    finally:
+        if injected_fcntl:
+            sys.modules.pop("fcntl", None)
 
 
 assets = module("static_assets", "preserve-static-assets.py")
@@ -358,6 +374,19 @@ class InfrastructureHelpersTests(unittest.TestCase):
 
         self.assertTrue(check["ok"])
         self.assertEqual(check["metrics"]["requests"], 1)
+
+    def test_tls_certificate_alert_routes_failure_to_containers_system(self):
+        checks = {
+            "containers_system": health.result(True, "All expected containers are running"),
+            "tls_certificate": health.result(False, "TLS certificate expires in 5d (< 14d)"),
+        }
+        health.apply_tls_certificate_alert(checks)
+        self.assertFalse(checks["containers_system"]["ok"])
+        self.assertIn("TLS certificate expires in 5d", checks["containers_system"]["message"])
+
+    def test_community_sql_tracks_10_minute_stuck_job_threshold(self):
+        self.assertIn("interval '10 minutes'", health.COMMUNITY_SQL)
+        self.assertNotIn("interval '65 minutes'", health.COMMUNITY_SQL)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import datetime as dt
+from html import escape
 
 from repositories.coworking import CoworkingRepositoryBase
 from repositories.users import UserRepositoryBase
@@ -39,10 +40,11 @@ class CoworkingController:
         """Persist after authorization has been enforced by the calling transport."""
 
         await self.coworking_repo.set_status(user.tg_id, status, duration)
+        display_name = escape(user.first_name or "администратор")
         mention = (
-            f"@{user.username}"
+            f"@{escape(user.username)}"
             if user.username is not None
-            else f"[{user.first_name}](tg://user?id={user.tg_id})"
+            else f'<a href="tg://user?id={user.tg_id}">{display_name}</a>'
         )
         return CoworkingStatus(
             responsible_mention=mention,

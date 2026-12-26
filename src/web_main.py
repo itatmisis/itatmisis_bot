@@ -25,13 +25,14 @@ def main() -> None:
         host=settings.api_host,
         port=settings.api_port,
         proxy_headers=True,
-        forwarded_allow_ips="127.0.0.1",
+        forwarded_allow_ips=settings.trusted_proxy_networks,
         # The middleware emits the canonical, route-templated access event.
         # Uvicorn's duplicate line contains the raw target and may disclose
         # signed path/query values.
         access_log=False,
         # Preserve the privacy-safe application formatter installed above.
         log_config=None,
+        timeout_graceful_shutdown=15,
     )
 
 

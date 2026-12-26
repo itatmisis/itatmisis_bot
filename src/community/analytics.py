@@ -1,10 +1,31 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
+
+
+MOSCOW = ZoneInfo("Europe/Moscow")
+AnalyticsDays = Annotated[int, Field(ge=1, le=365)] | Literal["all"]
+
+
+def last_report_day(to_at: datetime) -> date:
+    """The upper bound is exclusive, including when it is exactly midnight."""
+    return (to_at - timedelta(microseconds=1)).astimezone(MOSCOW).date()
+
+
+def local_midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=MOSCOW).astimezone(UTC)
+
+
+class AnalyticsPeriod(BaseModel):
+    # The integer is the number of Moscow calendar dates intersected.
+    days: int | Literal["all"]
+    from_at: datetime
+    to_at: datetime
 
 
 class EventMetric(BaseModel):
@@ -55,6 +76,10 @@ class DayMetric(BaseModel):
 
 
 class AnalyticsSummary(BaseModel):
+    # "days" below is a public chart array; period.days carries the window size.
+    period: AnalyticsPeriod
+    from_at: datetime
+    to_at: datetime
     campaign_id: int | None = None
     known_users: int
     active_users: int
@@ -126,10 +151,7 @@ class UsageFunnelStep(BaseModel):
     users: int = 0
 
 
-class UsageAnalyticsDashboard(BaseModel):
-    days: int
-    from_at: datetime
-    to_at: datetime
+class UsageAnalyticsDashboard(AnalyticsPeriod):
     timezone: str = "Europe/Moscow"
     freshness_at: datetime | None = None
     bot_tracking_started_at: datetime | None = None

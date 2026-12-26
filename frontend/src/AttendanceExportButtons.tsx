@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api } from "./api";
+import { adminApi as api } from "./admin/api";
 import { savePreparedDownload, type PreparedDownload } from "./downloads";
 import { Icon } from "./ui";
 

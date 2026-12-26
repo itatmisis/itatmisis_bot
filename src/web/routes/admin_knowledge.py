@@ -6,10 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from community.access import (
     ResourceScope,
+    allowed_club_ids,
     can_use_club_attribution,
     has_permission,
     has_permission_in_any_scope,
 )
+from community.analyst import UnpublishedArticleAudit
 from community.knowledge import (
     KnowledgeArticle,
     KnowledgeArticleCreate,
@@ -18,6 +20,7 @@ from community.knowledge import (
     KnowledgeSection,
     KnowledgeService,
 )
+from web.analyst import analyst_projection
 from web.dependencies import CurrentUser, get_knowledge_service
 
 
@@ -30,26 +33,23 @@ async def list_sections(
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
     community_id: int = 1,
 ) -> list[KnowledgeSection]:
-    if not has_permission_in_any_scope(user, "content.write"):
+    if not (
+        has_permission_in_any_scope(user, "content.write")
+        or has_permission(user, "audit.read", ResourceScope(community_id=community_id))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return await service.repository.list_sections(community_id=community_id)
+    return await service.repository.list_sections(community_id=community_id, include_empty=True)
 
 
-@router.get("/articles", response_model=list[KnowledgeArticleSummary])
+@router.get("/articles", response_model=list[KnowledgeArticleSummary | UnpublishedArticleAudit])
 async def list_articles(
     user: CurrentUser,
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
     community_id: int = 1,
-) -> list[KnowledgeArticleSummary]:
-    broad_access = has_permission(
-        user,
-        "content.write",
-        ResourceScope(community_id=community_id),
-    )
-    if not broad_access and not any(
-        role.scope_type == "club" and role.scope_id is not None
-        for role in user.roles
-    ):
+) -> list[KnowledgeArticleSummary | UnpublishedArticleAudit]:
+    editors = allowed_club_ids(user, "content.write", community_id=community_id)
+    analysts = allowed_club_ids(user, "audit.read", community_id=community_id)
+    if editors == set() and analysts == set():
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     articles = await service.repository.list_articles(
         user_id=user.id,
@@ -59,28 +59,24 @@ async def list_articles(
         query=None,
         include_unpublished=True,
     )
-    if broad_access:
-        return articles
-    return [
-        article
-        for article in articles
-        if has_permission(
-            user,
-            "content.write",
-            ResourceScope(
-                community_id=community_id,
-                club_id=article.attribution.lead_club_id,
-            ),
-        )
-    ]
+    result: list[KnowledgeArticleSummary | UnpublishedArticleAudit] = []
+    for article in articles:
+        club_id = article.attribution.lead_club_id
+        if editors is None or (club_id is not None and club_id in editors):
+            result.append(article)
+        elif analysts is None or (club_id is not None and club_id in analysts):
+            result.append(
+                article if article.status == "published" else UnpublishedArticleAudit.from_article(article)
+            )
+    return result
 
 
-@router.get("/articles/{article_id}", response_model=KnowledgeArticle)
+@router.get("/articles/{article_id}", response_model=KnowledgeArticle | UnpublishedArticleAudit)
 async def get_article(
     article_id: int,
     user: CurrentUser,
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-) -> KnowledgeArticle:
+) -> KnowledgeArticle | UnpublishedArticleAudit:
     community_id = await service.repository.get_article_community_id(article_id)
     if community_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
@@ -93,15 +89,9 @@ async def get_article(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Article not found"
         )
-    if not has_permission(
-        user,
-        "content.write",
-        ResourceScope(
-            community_id=community_id,
-            club_id=article.attribution.lead_club_id,
-        ),
-    ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    scope = ResourceScope(community_id=community_id, club_id=article.attribution.lead_club_id)
+    if analyst_projection(user, scope, "content.write") and article.status != "published":
+        return UnpublishedArticleAudit.from_article(article)
     return article
 
 

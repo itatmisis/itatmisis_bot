@@ -1,6 +1,8 @@
+import { api as communityApi, getSessionToken } from '../api';
+import { acquireTelegramBackButton } from '../telegram';
 import { SelectionDashboard, TrialRecord } from './Selection';
-import { courseKey, selectionIsOpen, usedCourseKeys } from './selectionState';
-import { acceptsCompetition, achievementLabel, isParticipation } from './achievement';
+import { courseKey, isAcmParticipation, selectionIsOpen, subjectChoice, usedCourseKeys } from './selectionState';
+import { acceptsCompetition, achievementLabel, isParticipation, subjectBasisLabel } from './achievement';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { api, dateLabel, sendFile, type Bootstrap, type Campaign, type Catalog, type Data, type Detail, type Material, type RecordItem } from './api';
 import { artifactLinks, attachmentCount, changeMaterialCategory, isEvidence, materialCategories, materialCategory, maxMaterials, removeMaterial, uploadMaterials, type SelectedMaterial } from './materials';
@@ -15,7 +17,7 @@ import './credit.css';
 
 function Rules({ campaign }: { campaign: Campaign }) {
   const courses = useCatalog(campaign.id, 'course');
-  return <section className="ac-card"><h2>Правила семестра</h2><MarkdownContent>{campaign.selection_rules || campaign.config.rules}</MarkdownContent><p>Подайте достижение в течение 7 календарных дней после даты мероприятия. Просрочка будет видна комиссии; заявку рассмотрят на общих основаниях.</p><p>Одно достижение — один предмет. Прибавки по одному предмету не суммируются. {campaign.config.selection_before_review ? 'Предмет можно выбрать до решения по достижению. Комиссия рассмотрит предмет после подтверждения достижения' : 'Предмет выбирается после подтверждения достижения, когда откроется прием'}</p><details><summary>Условия преподавателей и возможные ограничения</summary>{courses.error && <Notice error>{courses.error}</Notice>}{courses.items.filter(c => c.verified && c.data.restricted).map(c => <div className="ac-vote" key={c.id}><strong>{c.data.name} · {c.data.teacher}</strong><p>{c.data.benefit}</p><p className="ac-prewrap">{c.data.conditions}</p></div>)}<p>Перед выбором предмета проверьте актуальные условия для своего преподавателя. Они могут отличаться от общих правил.</p></details></section>;
+  return <section className="ac-card"><h2>Правила семестра</h2><MarkdownContent>{campaign.selection_rules || campaign.config.rules}</MarkdownContent><p>Подайте достижение в течение 7 календарных дней после даты мероприятия. Просрочка будет видна комиссии; заявку рассмотрят на общих основаниях.</p><p>За победу или призовое место — один предмет. За два участия в ACM MISIS — один общий предмет. Прибавки по одному предмету не суммируются. {campaign.config.selection_before_review ? 'Предмет можно выбрать до решения по достижению. Предмет и достижение рассматриваются отдельно. Выполнение условий проверим перед итоговым списком' : 'Предмет выбирается после подтверждения достижения, когда откроется прием'}</p><details><summary>Условия преподавателей и возможные ограничения</summary>{courses.error && <Notice error>{courses.error}</Notice>}{courses.items.filter(c => c.verified && c.data.restricted).map(c => <div className="ac-vote" key={c.id}><strong>{c.data.name} · {c.data.teacher}</strong><p>{c.data.benefit}</p><p className="ac-prewrap">{c.data.conditions}</p></div>)}<p>Перед выбором предмета проверьте актуальные условия для своего преподавателя. Они могут отличаться от общих правил.</p></details></section>;
 }
 
 export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }: { bootstrap: Bootstrap; campaign: Campaign; item?: RecordItem; onDone: (id: string) => void; onCancel: () => void }) {
@@ -61,6 +63,12 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
     version.current = record.version;
     if (submit && record.status !== 'review') throw new Error('Заявка осталась в черновике. Повторите отправку комиссии.');
     return record;
+  }
+  async function saveDraft() {
+    const saved = await save(false);
+    if (getSessionToken() && (saved.status === 'draft' || saved.status === 'revision')) {
+      void communityApi.track('perezachet_draft_saved', 'academic_credit', saved.id);
+    }
   }
   function attach(material: Material) {
     const add = (value: Data): Data => ({ ...value, file_ids: [...new Set([...value.file_ids, material.id])], primary_file_id: value.primary_file_id || (isEvidence(material.category) ? material.id : null) });
@@ -121,7 +129,16 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
         fileInput.current?.focus();
         return;
       }
-      void action.run(async () => { const saved = await save(true); onDone(saved.id); });
+      void action.run(async () => {
+        const saved = await save(true);
+        if (getSessionToken()) {
+          void communityApi.track('perezachet_submitted', 'academic_credit', saved.id);
+          void communityApi.track('academic_credit_submitted', 'academic_credit', saved.id, {
+            properties: { target_type: currentData.current.achievement_type || 'victory' }
+          }).catch(() => undefined);
+        }
+        onDone(saved.id);
+      });
     }}>
       <section className="ac-card ac-form-section">
         <h2>Соревнование и результат</h2>
@@ -184,7 +201,7 @@ export function AchievementForm({ bootstrap, campaign, item, onDone, onCancel }:
         <label className="ac-check"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} required />Я прочитал(а) правила семестра и предупреждение об ограничениях отдельных предметов и преподавателей.</label>
         {pendingFiles.some(file => file.status === 'error') && <Notice error>Чтобы отправить заявку, повторите загрузку файлов с ошибкой или уберите их из списка. Если выбрали новую копию, уберите старую.</Notice>}
         {action.feedback}
-        <div className="ac-actions"><button disabled={action.busy || !!pendingFiles.length}>Отправить комиссии</button><button disabled={action.busy} type="button" className="ac-secondary" onClick={() => void action.run(async () => { await save(false); }, 'Черновик сохранён')}>Сохранить черновик</button></div>
+        <div className="ac-actions"><button disabled={action.busy || !!pendingFiles.length}>Отправить комиссии</button><button disabled={action.busy} type="button" className="ac-secondary" onClick={() => void action.run(saveDraft, 'Черновик сохранён')}>Сохранить черновик</button></div>
       </section>
     </form>
   </div>;
@@ -202,9 +219,29 @@ export function SubjectForm({ campaign, parent, item, imported = false, trial = 
     setCourseId(id);
     setAccepted(false);
   }
-  return <div className="ac-form-page ac-application"><header className="ac-application-header"><button className="ac-text-button" onClick={onCancel}>← Назад</button><h1>Выбрать предмет</h1><p>{parent.name} · {parent.data.competition?.name}</p></header>
-    <form className="ac-card ac-form" onSubmit={e => { e.preventDefault(); if (!course) return; void action.run(async () => { const saved = await api<RecordItem>(trial ? '/selection/trial/subjects' : '/subjects?imported=' + imported, { id, parent_id: parent.id, version: item?.version || 0, course_id: course.id, course_version: course.version, accepted_rules_version: campaign.rules_version, accepted_conditions: accepted, evidence, ...(trial && privateCourses.some(c => c.id === course.id) ? { proposed_course: course.data } : {}) }); onDone(saved.id); }); }}>
-      {parent.status === 'review' && <Notice>Комиссия рассмотрит предмет после подтверждения достижения</Notice>}
+  return <div className="ac-form-page ac-application"><header className="ac-application-header"><button className="ac-text-button" onClick={onCancel}>← Назад</button><h1>{subjectBasisLabel(parent.data, parent.source)}</h1><p>{parent.name} · {isAcmParticipation(parent) ? 'Один общий предмет за два участия' : parent.data.competition?.name}</p></header>
+    <form className="ac-card ac-form" onSubmit={e => {
+      e.preventDefault();
+      if (!course) return;
+      void action.run(async () => {
+        const saved = await api<RecordItem>(trial ? '/selection/trial/subjects' : '/subjects?imported=' + imported, {
+          id, parent_id: parent.id, version: item?.version || 0, course_id: course.id, course_version: course.version,
+          accepted_rules_version: campaign.rules_version, accepted_conditions: accepted, evidence,
+          ...(trial && privateCourses.some(c => c.id === course.id) ? { proposed_course: course.data } : {}),
+        });
+        if (getSessionToken() && !imported) {
+          if (!trial && saved.status === 'review') {
+            void communityApi.track('perezachet_subject_submitted', 'academic_credit', saved.id);
+          }
+          void communityApi.track('academic_credit_selection_submitted', 'academic_credit', saved.id, {
+            properties: { target_type: trial ? 'trial' : 'subject' },
+          }).catch(() => undefined);
+        }
+        onDone(saved.id);
+      });
+    }}>
+      {isAcmParticipation(parent) && <Notice>Повторять выбор во второй заявке не нужно. Комиссия проверит участия и условия перезачёта</Notice>}
+      {parent.status === 'review' && <Notice>Предмет и достижение рассматриваются отдельно. Выполнение условий проверим перед итоговым списком</Notice>}
       <CatalogPicker campaign={campaign.id} kind="course" items={available} value={course?.id || ''} loaded={courses.loaded}
         error={courses.error} busy={action.busy} onRetry={courses.refresh} onSelect={selectCourse}
         createEntry={trial ? async data => {
@@ -246,6 +283,7 @@ export default function StudentCredit({ onClose, startNew = false, trial = false
   const campaign = boot?.campaigns.find(c => c.id === campaignId);
   useEffect(() => {
     let active = true;
+    setError('');
     (trial ? api<{ bootstrap: Bootstrap; records: RecordItem[] }>('/selection/trial').then(v => [v.bootstrap, v.records] as const) : Promise.all([api<Bootstrap>('/bootstrap'), api<RecordItem[]>('/records')])).then(([b, r]) => { if (active) { setBoot(b); setRecords(r); setCampaignId(old => old || b.campaigns[0]?.id || 0); setError(''); } }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
   }, [generation, trial]);
@@ -253,20 +291,46 @@ export default function StudentCredit({ onClose, startNew = false, trial = false
   function done(id: string) { setEdit(undefined); setSubject(undefined); setSelected(id); refresh(); }
   const selectedRecord = records.find(r => r.id === selected);
   const selectedCampaign = boot?.campaigns.find(c => c.id === selectedRecord?.campaign_id);
+  const showingEdit = Boolean(boot && edit && campaign && (edit !== 'new' || campaign.config.accepting));
+  const showingSubject = Boolean(boot && !showingEdit && subject);
+  const showingSelected = Boolean(boot && !showingEdit && !showingSubject && selected);
+  const inSubView = showingEdit || showingSubject || showingSelected;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    return acquireTelegramBackButton(() => {
+      if (showingEdit) setEdit(undefined);
+      else if (showingSubject) setSubject(undefined);
+      else if (showingSelected) setSelected('');
+      else onCloseRef.current();
+    });
+  }, [showingEdit, showingSubject, showingSelected]);
   function chooseSubject(record: RecordItem) {
-    const existing = records.find(r => r.parent_id === record.id && !['rejected', 'cancelled'].includes(r.status));
-    if (existing && existing.status !== 'revision') { setSelected(existing.id); return; }
-    setSubject({ parent: record, item: existing }); setSelected('');
+    const choice = subjectChoice(records, record);
+    if (choice.conflict) { setCampaignId(record.campaign_id); setSelected(''); return; }
+    if (choice.item && !['revision', 'draft'].includes(choice.item.status)) { setSelected(choice.item.id); return; }
+    setSubject({ parent: choice.parent, item: choice.item }); setSelected('');
   }
   return <div className="ac-root ac-student">
+    {!inSubView && (
+      <div className="ac-toolbar">
+        <button type="button" className="ac-secondary" onClick={onClose}>← В ITAM</button>
+        {!error && <button type="button" className="ac-secondary" onClick={refresh}>Обновить</button>}
+      </div>
+    )}
     {trial && <Notice>🧪 Тест выбора предметов</Notice>}
-    {error && <Notice error>{error}</Notice>}
+    {error && (
+      <Notice error>
+        {error}
+        <button type="button" className="ac-secondary" onClick={refresh}>Повторить</button>
+      </Notice>
+    )}
     {!boot && !error && <Notice>Загружаем достижения…</Notice>}
-    {boot && (edit && campaign && (edit !== 'new' || campaign.config.accepting) ? <AchievementForm bootstrap={boot} campaign={campaign} item={edit === 'new' ? undefined : edit} onCancel={() => setEdit(undefined)} onDone={done} />
-      : subject ? <SubjectForm campaign={boot.campaigns.find(c => c.id === subject.parent.campaign_id)!} parent={subject.parent} item={subject.item} trial={trial} usedKeys={usedCourseKeys(records.filter(r => r.campaign_id === subject.parent.campaign_id), subject.item?.id)} onDone={done} onCancel={() => setSubject(undefined)} />
-      : trial && selected ? selectedRecord ? <TrialRecord record={selectedRecord} onBack={() => setSelected('')} /> : <Notice>Загружаем тестовую заявку…</Notice>
-      : selected ? <Viewer key={selected} id={selected} onClose={() => setSelected('')} onChanged={refresh} onEdit={r => { setCampaignId(r.campaign_id); if (r.kind === 'achievement') setEdit(r); else { const parent = records.find(p => p.id === r.parent_id); if (parent) setSubject({ parent, item: r }); } setSelected(''); }} onSubject={selectionIsOpen(selectedCampaign) ? chooseSubject : undefined} />
-      : <><div className="ac-toolbar"><button className="ac-secondary" onClick={onClose}>← В ITAM</button><button className="ac-secondary" onClick={refresh}>Обновить</button></div><div className="ac-title-row"><div><p className="ac-eyebrow">ITAM · Студентам</p><h1>Мои достижения</h1></div>{!trial && campaign?.config.accepting && <button className="ac-submit-achievement" onClick={() => setEdit('new')}>Подать достижение</button>}</div>
+    {boot && (showingEdit && campaign ? <AchievementForm bootstrap={boot} campaign={campaign} item={edit === 'new' ? undefined : edit} onCancel={() => setEdit(undefined)} onDone={done} />
+      : showingSubject && subject ? <SubjectForm campaign={boot.campaigns.find(c => c.id === subject.parent.campaign_id)!} parent={subject.parent} item={subject.item} trial={trial} usedKeys={usedCourseKeys(records.filter(r => r.campaign_id === subject.parent.campaign_id), subject.item?.id)} onDone={done} onCancel={() => setSubject(undefined)} />
+      : trial && showingSelected ? selectedRecord ? <TrialRecord record={selectedRecord} onBack={() => setSelected('')} /> : <Notice>Загружаем тестовую заявку…</Notice>
+      : showingSelected ? <Viewer key={selected} id={selected} onClose={() => setSelected('')} onChanged={refresh} onEdit={r => { setCampaignId(r.campaign_id); if (r.kind === 'achievement') setEdit(r); else { const parent = records.find(p => p.id === r.parent_id); if (parent) setSubject({ parent, item: r }); } setSelected(''); }} subjectActionLabel={selectedRecord && isAcmParticipation(selectedRecord) && subjectChoice(records, selectedRecord).item ? 'Открыть выбранный предмет ACM' : 'Выбрать предмет'} onSubject={selectionIsOpen(selectedCampaign) ? chooseSubject : undefined} />
+      : <><div className="ac-title-row"><div><p className="ac-eyebrow">ITAM · Студентам</p><h1>Мои достижения</h1></div>{!trial && campaign?.config.accepting && <button className="ac-submit-achievement" onClick={() => setEdit('new')}>Подать достижение</button>}</div>
         {boot.campaigns.length ? <><Field label="Семестр"><select value={campaignId} onChange={e => setCampaignId(Number(e.target.value))}>{boot.campaigns.map(c => <option value={c.id} key={c.id}>{c.title}</option>)}</select></Field>{campaign && <>{!campaign.config.accepting && <Notice>Приём достижений за этот семестр закрыт.</Notice>}<Notice>{selectionIsOpen(campaign) ? `Выбор предметов открыт.${campaign.closes_at ? ' Подать выбор нужно до ' + dateLabel(campaign.closes_at) + ' (Москва).' : ''}` : campaign.opens_at ? `Выбор предметов откроется ${dateLabel(campaign.opens_at)} (Москва).` : 'Комиссия сообщит, когда откроется выбор предметов.'}</Notice><details className="ac-card"><summary>Правила и ограничения</summary><Rules campaign={campaign} /></details></>}{campaign && <SelectionDashboard campaign={campaign} records={records.filter(r => r.campaign_id === campaignId)} onChoose={chooseSubject} onOpen={setSelected} />}</> : <Notice>Администратор ещё не открыл семестр.</Notice>}
       </>)}
   </div>;

@@ -58,7 +58,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "course.communicate",
         }
     ),
-    "analyst": frozenset({"analytics.read", "events.read"}),
+    "analyst": frozenset(
+        {"analytics.read", "events.read", "audit.read", "consultant.dashboard.read"}
+    ),
     "external_consultant": frozenset({"consultant.dashboard.read"}),
     "coworking_manager": frozenset({"coworking.manage"}),
     "mentorship_manager": frozenset({"mentorship.manage"}),

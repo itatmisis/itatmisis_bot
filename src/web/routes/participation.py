@@ -15,9 +15,11 @@ from community.participation import (
     Team,
     TeamCreate,
 )
+from community.tracking_outcomes import application_withdrawn
 from community.notifications import CommunityNotificationService
 from web.dependencies import (
     CurrentUser,
+    TrackOutcome,
     get_event_service,
     get_notification_service,
     get_participation_service,
@@ -176,6 +178,7 @@ async def update_my_application(
 async def withdraw(
     application_id: int,
     user: CurrentUser,
+    track_outcome: TrackOutcome,
     service: Annotated[ParticipationService, Depends(get_participation_service)],
     notifications: Annotated[
         CommunityNotificationService, Depends(get_notification_service)
@@ -189,5 +192,5 @@ async def withdraw(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Заявка не найдена или её уже нельзя отозвать",
         )
-    event_id, recipients = withdrawn
-    await notifications.sync_event_reminders(event_id, recipients)
+    application_withdrawn(track_outcome, user.id, withdrawn, "mini_app")
+    await notifications.sync_event_reminders(withdrawn.event_id, withdrawn.recipients)

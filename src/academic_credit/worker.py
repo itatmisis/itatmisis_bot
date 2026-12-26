@@ -4,12 +4,16 @@ import asyncio
 import logging
 from pathlib import Path
 
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 from academic_credit.exports import build_export
 from academic_credit.models import CreditError, can_preapprove, now
 from academic_credit.service import rowdict
+from community.consents import PERSONAL_DATA_CONSENT_VERSION
 from repositories.community.auth import PostgresAuthRepository
+from services.broadcasts import AsyncRateLimiter, delivery_failure
+from utils.worker_heartbeat import WorkerHeartbeat
 
 
 log = logging.getLogger(__name__)
@@ -18,11 +22,21 @@ log = logging.getLogger(__name__)
 class CreditWorker:
     """Durable jobs; several bot replicas can safely claim different rows."""
 
-    def __init__(self, service, bot, root: Path, mini_app_url: str):
+    def __init__(
+        self,
+        service,
+        bot,
+        root: Path,
+        mini_app_url: str,
+        *,
+        rate_limiter: AsyncRateLimiter | None = None,
+    ):
         self.service, self.bot, self.root = service, bot, root
         self.url = mini_app_url.rstrip("/")
-        self.task = None
-        self.export_task = None
+        self.rate_limiter = rate_limiter or AsyncRateLimiter(20.0)
+        self.task: asyncio.Task[None] | None = None
+        self.export_task: asyncio.Task[None] | None = None
+        self.heartbeat = WorkerHeartbeat("credit")
 
     async def start(self):
         self.task = asyncio.create_task(self.run(), name="academic-credit-worker")
@@ -31,19 +45,31 @@ class CreditWorker:
         )
 
     async def stop(self):
-        for task in (self.task, self.export_task):
-            if not task:
-                continue
+        tasks = [task for task in (self.task, self.export_task) if task is not None]
+        for task in tasks:
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        if tasks:
+            done, pending = await asyncio.wait(tasks, timeout=5.0)
+            for task in done:
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    log.exception("Academic credit worker task errored during shutdown")
+            if pending:
+                log.warning(
+                    "Academic credit worker stop timed out with %s pending task(s)",
+                    len(pending),
+                )
+        self.task = None
+        self.export_task = None
 
     async def run(self):
         while True:
             try:
                 await self.tick(include_exports=False)
+                self.heartbeat.beat()
             except Exception:
                 log.exception("Academic credit worker tick failed")
             await asyncio.sleep(5)
@@ -109,10 +135,19 @@ class CreditWorker:
             async def lease():
                 while True:
                     await asyncio.sleep(60)
-                    await pool.execute(
-                        "UPDATE ac_exports SET locked_at=now() WHERE id=$1 AND state='running'",
-                        job["id"],
-                    )
+                    try:
+                        await pool.execute(
+                            "UPDATE ac_exports SET locked_at=now() WHERE id=$1 AND state='running'",
+                            job["id"],
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        log.warning(
+                            "Academic export lease heartbeat failed id=%s",
+                            job["id"],
+                            exc_info=True,
+                        )
 
             heartbeat = asyncio.create_task(lease())
             try:
@@ -121,6 +156,25 @@ class CreditWorker:
                     "UPDATE ac_exports SET state='ready',error='' WHERE id=$1",
                     job["id"],
                 )
+            except asyncio.CancelledError:
+                log.warning(
+                    "Academic export cancelled; rolling back to pending id=%s",
+                    job["id"],
+                )
+                try:
+                    await asyncio.wait_for(
+                        pool.execute(
+                            "UPDATE ac_exports SET state='pending',locked_at=NULL WHERE id=$1 AND state='running'",
+                            job["id"],
+                        ),
+                        timeout=3.0,
+                    )
+                except Exception:
+                    log.exception(
+                        "Failed to roll back cancelled academic export id=%s",
+                        job["id"],
+                    )
+                raise
             except Exception:
                 log.exception("Academic export failed id=%s", job["id"])
                 await pool.execute(
@@ -201,8 +255,24 @@ class CreditWorker:
                 button = InlineKeyboardButton(
                     text="Выбрать предметы" if selection or trial else "Мои достижения", web_app=WebAppInfo(url=url)
                 )
+            has_consent = await pool.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM personal_data_consents
+                    WHERE user_id = $1
+                      AND consent_version = $2
+                      AND revoked_at IS NULL
+                )
+                """,
+                job["user_id"],
+                PERSONAL_DATA_CONSENT_VERSION,
+            )
+            if not has_consent:
+                raise CreditError("Нет активного согласия на обработку ПДн")
             # At-least-once transport: an ambiguous Telegram timeout can duplicate a message,
             # but the outbox never creates a second event for the same state transition.
+            await self.rate_limiter.wait()
             await self.bot.send_message(
                 job["user_id"],
                 job["message"][:4000],
@@ -216,17 +286,36 @@ class CreditWorker:
             await pool.execute(
                 "UPDATE ac_outbox SET state='cancelled' WHERE id=$1", job["id"]
             )
-        except Exception as error:
+        except TelegramRetryAfter as error:
+            retry_after = max(1.0, float(error.retry_after))
+            await self.rate_limiter.pause(retry_after)
             await pool.execute(
-                """UPDATE ac_outbox SET state=$2,last_error=$3,
-                available_at=now()+make_interval(secs=>$4) WHERE id=$1""",
+                """UPDATE ac_outbox SET state='pending',locked_at=NULL,
+                attempts=GREATEST(attempts-1,0),last_error=$2,
+                available_at=now()+make_interval(secs=>$3) WHERE id=$1""",
                 job["id"],
-                "failed" if job["attempts"] >= 8 else "pending",
                 type(error).__name__,
-                min(3600, 15 * 2 ** job["attempts"]),
+                retry_after,
             )
             log.warning(
-                "Academic notification delivery failed id=%s type=%s",
+                "Academic notification rate-limited id=%s retry_after_s=%s",
+                job["id"],
+                retry_after,
+            )
+        except Exception as error:
+            category, terminal = delivery_failure(error)
+            permanently_failed = terminal or job["attempts"] >= 8
+            await pool.execute(
+                """UPDATE ac_outbox SET state=$2,locked_at=NULL,last_error=$3,
+                available_at=now()+make_interval(secs=>$4) WHERE id=$1""",
+                job["id"],
+                "failed" if permanently_failed else "pending",
+                category if terminal else type(error).__name__,
+                0 if permanently_failed else min(3600, 15 * 2 ** job["attempts"]),
+            )
+            log.warning(
+                "Academic notification delivery failed id=%s type=%s terminal=%s",
                 job["id"],
                 type(error).__name__,
+                permanently_failed,
             )

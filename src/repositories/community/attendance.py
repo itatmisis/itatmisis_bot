@@ -70,9 +70,24 @@ SESSION_SELECT = """
 """
 
 
+# Bound parameters: $2 is the attendee (NULL when analytics is off). Membership
+# uses the same active statuses as registration and includes a team's non-captains.
+_ACTIVE_APPLICATION = """
+    CASE WHEN $2::bigint IS NULL THEN false ELSE EXISTS (
+        SELECT 1 FROM event_applications a
+        WHERE a.event_id = event.id AND a.status IN ('submitted', 'approved', 'waitlisted')
+          AND (a.user_id = $2 OR EXISTS (
+              SELECT 1 FROM event_team_members m
+              WHERE m.team_id = a.team_id AND m.user_id = $2
+          ))
+    ) END AS has_active_application
+"""
+
+
 class PostgresAttendanceRepository:
-    def __init__(self, pool: asyncpg.Pool) -> None:
+    def __init__(self, pool: asyncpg.Pool, *, track_outcomes: bool = False) -> None:
         self.pool = pool
+        self.track_outcomes = track_outcomes
 
 
     async def list_scheduled_checkins(self, occurrence_id: int) -> list[ScheduledCheckin]:
@@ -407,14 +422,22 @@ class PostgresAttendanceRepository:
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
             SELECT
                 event.community_id,
                 event.id AS event_id,
                 event.campaign_id,
-                event.series_id
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
             FROM event_occurrences AS occurrence
             JOIN events AS event ON event.id = occurrence.event_id
             WHERE occurrence.id = $1
@@ -428,6 +451,7 @@ class PostgresAttendanceRepository:
             row["event_id"],
             row["campaign_id"],
             row["series_id"],
+            row["lead_club_id"],
         )
 
     async def self_check_in(
@@ -440,11 +464,11 @@ class PostgresAttendanceRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 session = await connection.fetchrow(
-                    """
+                    f"""
                     SELECT
                         session.*,
-                        event.id AS event_id,
-                        event.campaign_id,
+                        event.id AS event_id, event.community_id,
+                        {_ACTIVE_APPLICATION}, event.campaign_id,
                         event.hidden_from_public, event.status AS event_status, occurrence.status AS occurrence_status,
                         CASE
                             WHEN event.campaign_id IS NULL
@@ -460,7 +484,7 @@ class PostgresAttendanceRepository:
                     WHERE session.id = $1
                     FOR SHARE OF session
                     """,
-                    payload.session_id,
+                    payload.session_id, user_id if self.track_outcomes else None,
                 )
                 if session is None:
                     raise AttendanceNotFound("attendance session not found")
@@ -492,6 +516,9 @@ class PostgresAttendanceRepository:
                     base_points=session["base_points"],
                 )
 
+                if self.track_outcomes:
+                    result.tracking_community_id = session["community_id"]
+                    result.has_active_application = session["has_active_application"]
                 if session["schedule_key"] is None:
                     return result
                 marked_at = await connection.fetchval("""
@@ -517,11 +544,11 @@ class PostgresAttendanceRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 occurrence = await connection.fetchrow(
-                    """
+                    f"""
                     SELECT
                         occurrence.id,
-                        event.id AS event_id,
-                        event.campaign_id,
+                        event.id AS event_id, event.community_id,
+                        {_ACTIVE_APPLICATION}, event.campaign_id,
                         CASE
                             WHEN event.campaign_id IS NULL
                               OR campaign.status IN ('published', 'active')
@@ -536,11 +563,11 @@ class PostgresAttendanceRepository:
                       AND event.status IN ('published', 'archived')
                     FOR UPDATE OF occurrence, event
                     """,
-                    occurrence_id,
+                    occurrence_id, user_id if self.track_outcomes else None,
                 )
                 if occurrence is None:
                     raise AttendanceNotFound("occurrence not found")
-                return await self._insert_attendance(
+                result = await self._insert_attendance(
                     connection,
                     occurrence_id=occurrence_id,
                     user_id=user_id,
@@ -552,10 +579,14 @@ class PostgresAttendanceRepository:
                     campaign_id=occurrence["campaign_id"],
                     base_points=occurrence["base_points"],
                 )
+                if self.track_outcomes:
+                    result.tracking_community_id = occurrence["community_id"]
+                    result.has_active_application = occurrence["has_active_application"]
+                return result
 
     async def _insert_attendance(
         self,
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         occurrence_id: int,
         user_id: int,
@@ -885,9 +916,10 @@ class PostgresAttendanceRepository:
         return [AttendanceExportRecord(**with_registration_identity(row)) for row in rows]
 
     async def search_users(self, *, query: str, limit: int) -> list[UserLookup]:
-        normalized = query.strip()
-        if not normalized:
+        normalized = query.strip().lstrip("@")
+        if not normalized or (not normalized.isdigit() and len(normalized) < 3):
             return []
+        bounded_limit = max(1, min(limit, 15))
         rows = await self.pool.fetch(
             """
             SELECT user_account.id,
@@ -899,20 +931,32 @@ class PostgresAttendanceRepository:
                    user_account.username, profile.educational_group
             FROM telegram_users user_account
             LEFT JOIN profiles profile ON profile.user_id = user_account.id
-            WHERE $1 = ''
-               OR user_account.id::text = $1
-               OR COALESCE(user_account.username, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(user_account.first_name, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(user_account.last_name, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(profile.fio, '') ILIKE '%' || $1 || '%'
-               OR COALESCE(profile.educational_group, '') ILIKE '%' || $1 || '%'
+            WHERE EXISTS (
+                SELECT 1
+                FROM personal_data_consents AS pdc
+                WHERE pdc.user_id = user_account.id
+                  AND pdc.revoked_at IS NULL
+            )
+              AND (
+                  user_account.id::text = $1
+                  OR (
+                      char_length($1) >= 3
+                      AND (
+                          COALESCE(user_account.username, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(user_account.first_name, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(user_account.last_name, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(profile.fio, '') ILIKE '%' || $1 || '%'
+                          OR COALESCE(profile.educational_group, '') ILIKE '%' || $1 || '%'
+                      )
+                  )
+              )
             ORDER BY
                 CASE WHEN user_account.id::text = $1 THEN 0 ELSE 1 END,
                 display_name
             LIMIT $2
             """,
             normalized,
-            limit,
+            bounded_limit,
         )
         return [UserLookup(**dict(row)) for row in rows]
 
@@ -1017,6 +1061,7 @@ class PostgresAttendanceRepository:
                     created_by,
                     now,
                 )
+        assert row is not None
         return PointsEntry(**dict(row))
 
     async def get_points(
@@ -1060,6 +1105,7 @@ class PostgresAttendanceRepository:
             user_id,
             campaign_id,
         )
+        assert summary is not None
         entries = [PointsEntry(**dict(row)) for row in rows]
         return PointsAccount(
             balance=summary["balance"],
@@ -1088,6 +1134,12 @@ class PostgresAttendanceRepository:
             WHERE ledger.campaign_id = $1
               AND COALESCE(profile.public_profile, FALSE)
               AND profile.public_profile_decided_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM personal_data_consents AS pdc
+                  WHERE pdc.user_id = ledger.user_id
+                    AND pdc.revoked_at IS NULL
+              )
               AND EXISTS (
                   SELECT 1 FROM campaigns campaign
                   WHERE campaign.id = $1 AND campaign.leaderboard_enabled

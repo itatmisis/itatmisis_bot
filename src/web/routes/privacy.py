@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from community.analyst import AnalystCounts, PrivacyCount
 from community.access import ResourceScope, has_permission
 from community.privacy import (
     PrivacyRequestCreate,
@@ -12,7 +13,14 @@ from community.privacy import (
 )
 from repositories.community.privacy import PostgresPrivacyRepository
 from services.audit import AdminAuditService
-from web.dependencies import CurrentUser, get_audit_service, get_privacy_repository
+from repositories.community.analyst import AnalystReadRepository
+from web.analyst import analyst_projection, get_analyst_reads
+from web.dependencies import (
+    CurrentUser,
+    SessionUser,
+    get_audit_service,
+    get_privacy_repository,
+)
 
 
 router = APIRouter(prefix="/api/v1", tags=["privacy"])
@@ -20,7 +28,7 @@ router = APIRouter(prefix="/api/v1", tags=["privacy"])
 
 @router.get("/me/privacy-requests", response_model=list[PrivacyRequestView])
 async def my_requests(
-    user: CurrentUser,
+    user: SessionUser,
     repository: Annotated[PostgresPrivacyRepository, Depends(get_privacy_repository)],
 ) -> list[PrivacyRequestView]:
     return await repository.list_user(user_id=user.id)
@@ -33,9 +41,17 @@ async def my_requests(
 )
 async def create_request(
     payload: PrivacyRequestCreate,
-    user: CurrentUser,
+    user: SessionUser,
     repository: Annotated[PostgresPrivacyRepository, Depends(get_privacy_repository)],
 ) -> PrivacyRequestView:
+    if (
+        payload.request_type == "attendance_appeal"
+        and not user.personal_data_consent.accepted
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Personal data consent required",
+        )
     try:
         return await repository.create(
             user_id=user.id,
@@ -55,13 +71,15 @@ def require_privacy_permission(user: CurrentUser) -> None:
 
 
 @router.get(
-    "/admin/privacy-requests", response_model=list[PrivacyRequestView]
+    "/admin/privacy-requests", response_model=list[PrivacyRequestView] | AnalystCounts[PrivacyCount]
 )
 async def admin_requests(
     user: CurrentUser,
     repository: Annotated[PostgresPrivacyRepository, Depends(get_privacy_repository)],
-) -> list[PrivacyRequestView]:
-    require_privacy_permission(user)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[PrivacyRequestView] | AnalystCounts[PrivacyCount]:
+    if analyst_projection(user, ResourceScope(community_id=1), "privacy.manage"):
+        return await reads.privacy(1, platform_wide=has_permission(user, "audit.read", ResourceScope()))
     return await repository.list_admin()
 
 

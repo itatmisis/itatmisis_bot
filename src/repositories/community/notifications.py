@@ -24,6 +24,30 @@ class PostgresNotificationRepository:
         )
         return NotificationOccurrence(**dict(row)) if row is not None else None
 
+    async def get_occurrences_by_ids(
+        self,
+        occurrence_ids: list[int],
+    ) -> dict[int, NotificationOccurrence]:
+        unique_ids = sorted(set(occurrence_ids))
+        if not unique_ids:
+            return {}
+        rows = await self.pool.fetch(
+            """
+            SELECT occurrence.id, event.id AS event_id, event.series_id,
+                   event.title, occurrence.starts_at, occurrence.place_name,
+                   occurrence.status, occurrence.change_note, occurrence.updated_at
+            FROM event_occurrences AS occurrence
+            JOIN events AS event ON event.id = occurrence.event_id
+            WHERE occurrence.id = ANY($1::bigint[])
+              AND NOT event.hidden_from_public
+            """,
+            unique_ids,
+        )
+        return {
+            int(row["id"]): NotificationOccurrence(**dict(row))
+            for row in rows
+        }
+
     async def get_occurrence_recipients(
         self,
         occurrence_id: int,

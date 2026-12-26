@@ -1,21 +1,22 @@
 from __future__ import annotations
 
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from services.audit import AdminAuditService
 from community.attribution import ActivityAttribution, ActivityOrigin, AttributionFields
 
 
 SeriesType = Literal["course", "club", "program"]
+SeriesTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=256)]
 SeriesStatus = Literal["draft", "published", "archived"]
 
 
 class SeriesCreate(AttributionFields):
     community_id: int = Field(gt=0)
     slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,79}$")
-    title: str = Field(min_length=2, max_length=256)
+    title: SeriesTitle
     summary: str = Field(default="", max_length=500)
     description: str = Field(default="", max_length=20_000)
     series_type: SeriesType = "course"
@@ -25,7 +26,8 @@ class SeriesCreate(AttributionFields):
 
 
 class SeriesUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=2, max_length=256)
+    title: SeriesTitle | None = None
+    series_type: SeriesType | None = None
     summary: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=20_000)
     teacher_user_id: int | None = Field(default=None, gt=0)
@@ -37,6 +39,13 @@ class SeriesUpdate(BaseModel):
     lead_club_id: int | None = Field(default=None, gt=0)
     participating_club_ids: list[int] | None = Field(default=None, max_length=30)
     partner_ids: list[int] | None = Field(default=None, max_length=30)
+
+    @field_validator("title", "series_type")
+    @classmethod
+    def reject_null_metadata(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("series metadata cannot be null; omit it to keep the current value")
+        return value
 
 
 class SeriesView(BaseModel):
@@ -141,6 +150,8 @@ class SeriesService:
         )
         if current is None:
             return None
+        if payload.title is None and not current.title.strip():
+            raise ValueError("provide a title when editing a series with missing metadata")
         relation = current.attribution
         attribution = AttributionFields(
             activity_origin=payload.activity_origin or relation.activity_origin,

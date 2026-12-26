@@ -162,15 +162,16 @@ function createRuntime({ legacyHost = false } = {}) {
   return { context, document, state, window };
 }
 
-test("watchdog precedes the deferred SDK compatibility bridge during rollout", () => {
+test("watchdog precedes the deferred self-hosted SDK bridge during rollout", () => {
   const watchdogAt = indexSource.indexOf("boot-recovery.js");
-  const sdkAt = indexSource.indexOf("https://telegram.org/js/telegram-web-app.js?63");
+  const sdkAt = indexSource.indexOf("%BASE_URL%telegram-web-app.js?63");
   const bootstrapAt = indexSource.indexOf("telegram-bootstrap.js");
 
   assert.ok(watchdogAt >= 0 && watchdogAt < sdkAt && sdkAt < bootstrapAt);
+  assert.ok(!indexSource.includes("https://telegram.org/js/telegram-web-app.js"));
   assert.match(indexSource, /<meta name="referrer" content="no-referrer" \/>/);
   assert.match(indexSource, /data-boot-protocol="2" src="%BASE_URL%boot-recovery\.js"/);
-  assert.match(indexSource, /<script defer src="https:\/\/telegram\.org\/js\/telegram-web-app\.js\?63"><\/script>/);
+  assert.match(indexSource, /<script defer vite-ignore src="%BASE_URL%telegram-web-app\.js\?63"><\/script>/);
   assert.match(indexSource, /<script defer vite-ignore src="%BASE_URL%telegram-bootstrap\.js"><\/script>/);
 });
 
@@ -311,7 +312,7 @@ test("Telegram SDK is loaded asynchronously and resolves the shared readiness pr
   vm.runInContext(bootSource, runtime.context);
   vm.runInContext(telegramSource, runtime.context);
 
-  assert.equal(runtime.state.loadedScript.src, "https://telegram.org/js/telegram-web-app.js?63");
+  assert.equal(runtime.state.loadedScript.src, "/community/app/telegram-web-app.js?63");
   assert.equal(runtime.state.loadedScript.async, true);
   let readyCalls = 0;
   let expandCalls = 0;

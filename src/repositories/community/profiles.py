@@ -56,6 +56,7 @@ class PostgresProfileRepository:
                     """,
                     user_id,
                 )
+        assert row is not None
         return PublicProfile(
             public_name=row["public_name"],
             fio=row["fio"],
@@ -90,7 +91,7 @@ class PostgresProfileRepository:
                    definition.has_levels,
                    COALESCE(level.image_url, definition.image_url) AS image_url,
                    award.current_level AS level,
-                   level.label AS level_label,
+                   COALESCE(level.label, '') AS level_label,
                    award.reason,
                    award.awarded_at::text
             FROM achievement_awards AS award
@@ -143,6 +144,7 @@ class PostgresProfileRepository:
                     """,
                     user_id,
                 )
+        assert row is not None
         return PublicProfile(
             public_name=row["public_name"],
             fio=row["fio"],
@@ -197,7 +199,7 @@ class PostgresProfileRepository:
                        definition.has_levels,
                        COALESCE(level.image_url, definition.image_url) AS image_url,
                        award.current_level AS level,
-                       level.label AS level_label,
+                       COALESCE(level.label, '') AS level_label,
                        award.reason,
                        award.awarded_at::text
                 FROM achievement_awards award

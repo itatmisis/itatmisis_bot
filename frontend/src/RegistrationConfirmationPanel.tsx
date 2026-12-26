@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { api, type RegistrationConfirmationOverview } from "./api";
+import { adminApi as api, type RegistrationConfirmationOverview } from "./admin/api";
 import { formatDateTime, Icon } from "./ui";
 
 const deliveryStatus: Record<string, string> = {

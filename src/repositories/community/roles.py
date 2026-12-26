@@ -273,6 +273,7 @@ class PostgresRoleRepository:
                     payload.scope_id,
                     actor_id,
                 )
+        assert row is not None
         return _role(row)
 
     async def revoke(self, assignment_id: int) -> RoleAssignmentView | None:

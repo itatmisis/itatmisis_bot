@@ -18,8 +18,9 @@ from community.attendance import (
     LeaderboardEntry,
     PointsAccount,
 )
+from community.tracking_outcomes import checkin_succeeded
 from bot.settings import Settings
-from web.dependencies import CurrentUser, get_attendance_service, get_settings
+from web.dependencies import CurrentUser, TrackOutcome, get_attendance_service, get_settings
 
 
 router = APIRouter(prefix="/api/v1", tags=["attendance"])
@@ -73,10 +74,13 @@ async def change_display_state(
 async def self_check_in(
     payload: SelfCheckInRequest,
     user: CurrentUser,
+    track_outcome: TrackOutcome,
     service: Annotated[AttendanceService, Depends(get_attendance_service)],
 ) -> AttendanceResult | JSONResponse:
     try:
-        return await service.self_check_in(payload.token, user_id=user.id)
+        result = await service.self_check_in(payload.token, user_id=user.id)
+        checkin_succeeded(track_outcome, result, "mini_app_qr")
+        return result
     except AttendanceError as error:
         return JSONResponse(
             status_code=404 if isinstance(error, AttendanceNotFound) else 409,

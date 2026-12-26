@@ -222,7 +222,7 @@ export interface AchievementAward {
   current_image_url: string | null;
   awarded_at: string;
   revoked_at: string | null;
-  history: AchievementAwardHistory[];
+  history?: AchievementAwardHistory[];
 }
 
 export interface ClubPageMember {
@@ -371,6 +371,7 @@ export interface KnowledgeArticleSummary {
   article_type: "club" | "course" | "opportunity" | "about" | "help";
   title: string;
   summary: string;
+  updated_at?: string | null;
   cover_image_url: string | null;
   catalog_visible: boolean;
   entity_type: string | null;
@@ -684,6 +685,9 @@ export interface EventPlan {
 }
 
 export interface AnalyticsSummary {
+  period: { days: number | "all"; from_at: string; to_at: string };
+  from_at: string;
+  to_at: string;
   known_users: number;
   active_users: number;
   planned: number;
@@ -800,7 +804,7 @@ export interface EventFeedbackRatings {
   overall_rating: number;
   organization_rating: number;
   usefulness_rating: number;
-  recommendation_rating: number;
+  recommendation_rating: number | null;
 }
 
 export interface UserFeedback {

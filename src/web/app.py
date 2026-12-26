@@ -153,6 +153,7 @@ def cache_control_for_path(path: str) -> str:
         "/app/sw.js",
         "/app/boot-recovery.js",
         "/app/telegram-bootstrap.js",
+        "/app/telegram-web-app.js",
     }:
         return "no-cache"
     return "no-store"
@@ -178,202 +179,237 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         owns_pool = supplied_pool is None
-        pg_pool = supplied_pool
-        pool_started_at = monotonic()
-        if pg_pool is None:
+        pg_pool: Any = supplied_pool
+        readiness_pool: Any = supplied_pool
+        redis_client: Any = None
+        readiness_redis: Any = None
+        export_redis: Any = None
+        cleanup_task: asyncio.Task[None] | None = None
+
+        async def _close_resource(name: str, operation: Any) -> bool:
             try:
-                pg_pool = await asyncpg.create_pool(
+                await asyncio.wait_for(operation, timeout=5.0)
+            except Exception as error:
+                log.warning(
+                    "api_lifespan service=api release=%s stage=shutdown "
+                    "resource=%s outcome=error error_type=%s error_location=%s",
+                    release,
+                    name,
+                    type(error).__name__,
+                    exception_location(error),
+                )
+                return False
+            return True
+
+        try:
+            pool_started_at = monotonic()
+            if pg_pool is None:
+                try:
+                    pg_pool = await asyncpg.create_pool(
+                        host=app_settings.postgres_host,
+                        port=app_settings.postgres_port,
+                        database=app_settings.postgres_db,
+                        user=app_settings.database_user(),
+                        password=app_settings.database_password(),
+                        min_size=app_settings.postgres_pool_min_size,
+                        max_size=app_settings.postgres_pool_max_size,
+                        command_timeout=app_settings.api_database_command_timeout,
+                        server_settings={
+                            "application_name": "itam-api",
+                            "statement_timeout": str(int(app_settings.api_database_command_timeout * 1000)),
+                            "lock_timeout": str(int(app_settings.api_database_lock_timeout * 1000)),
+                            "idle_in_transaction_session_timeout": "5000",
+                            "jit": "off",
+                        },
+                    )
+                except Exception as error:
+                    log.error(
+                        "api_lifespan service=api release=%s stage=postgres_pool "
+                        "outcome=error "
+                        "duration_ms=%s error_type=%s error_location=%s",
+                        release,
+                        round((monotonic() - pool_started_at) * 1000, 1),
+                        type(error).__name__,
+                        exception_location(error),
+                    )
+                    raise
+            log.info(
+                "api_lifespan service=api release=%s stage=postgres_pool outcome=ok "
+                "duration_ms=%s "
+                "pool_min=%s pool_max=%s",
+                release,
+                round((monotonic() - pool_started_at) * 1000, 1),
+                app_settings.postgres_pool_min_size,
+                app_settings.postgres_pool_max_size,
+            )
+            if owns_pool:
+                pg_pool = BoundedPool(
+                    pg_pool, acquire_timeout=app_settings.api_database_acquire_timeout,
+                )
+            app.state.pool = pg_pool
+            # Reserve one connection for dependency probes. User traffic retains
+            # its own bounded pool and request/error monitoring under saturation.
+            if owns_pool:
+                readiness_pool = await asyncpg.create_pool(
                     host=app_settings.postgres_host,
                     port=app_settings.postgres_port,
                     database=app_settings.postgres_db,
                     user=app_settings.database_user(),
                     password=app_settings.database_password(),
-                    min_size=app_settings.postgres_pool_min_size,
-                    max_size=app_settings.postgres_pool_max_size,
-                    command_timeout=app_settings.api_database_command_timeout,
+                    min_size=1, max_size=1,
+                    command_timeout=app_settings.api_readiness_timeout,
                     server_settings={
-                        "application_name": "itam-api",
-                        "statement_timeout": str(int(app_settings.api_database_command_timeout * 1000)),
-                        "lock_timeout": str(int(app_settings.api_database_lock_timeout * 1000)),
-                        "idle_in_transaction_session_timeout": "5000",
+                        "application_name": "itam-api-health",
+                        "statement_timeout": str(int(app_settings.api_readiness_timeout * 1000)),
                         "jit": "off",
                     },
                 )
-            except Exception as error:
-                log.error(
-                    "api_lifespan service=api release=%s stage=postgres_pool "
-                    "outcome=error "
-                    "duration_ms=%s error_type=%s error_location=%s",
-                    release,
-                    round((monotonic() - pool_started_at) * 1000, 1),
-                    type(error).__name__,
-                    exception_location(error),
-                )
-                raise
-        log.info(
-            "api_lifespan service=api release=%s stage=postgres_pool outcome=ok "
-            "duration_ms=%s "
-            "pool_min=%s pool_max=%s",
-            release,
-            round((monotonic() - pool_started_at) * 1000, 1),
-            app_settings.postgres_pool_min_size,
-            app_settings.postgres_pool_max_size,
-        )
-        if owns_pool:
-            pg_pool = BoundedPool(
-                pg_pool, acquire_timeout=app_settings.api_database_acquire_timeout,
+            app.state.readiness_pool = readiness_pool
+            redis_client = redis.from_url(
+                app_settings.redis_dsn(),
+                encoding="utf-8",
+                decode_responses=True,
+                socket_connect_timeout=0.25,
+                socket_timeout=0.25,
             )
-        app.state.pool = pg_pool
-        # Reserve one connection for dependency probes. User traffic retains
-        # its own bounded pool and request/error monitoring under saturation.
-        readiness_pool = supplied_pool
-        if owns_pool:
-            readiness_pool = await asyncpg.create_pool(
-                host=app_settings.postgres_host,
-                port=app_settings.postgres_port,
-                database=app_settings.postgres_db,
-                user=app_settings.database_user(),
-                password=app_settings.database_password(),
-                min_size=1, max_size=1,
-                command_timeout=app_settings.api_readiness_timeout,
-                server_settings={
-                    "application_name": "itam-api-health",
-                    "statement_timeout": str(int(app_settings.api_readiness_timeout * 1000)),
-                    "jit": "off",
-                },
+            app.state.redis = redis_client
+            # Rate-limit lookups fail fast; a dependency probe has its own bounded
+            # connection and must tolerate a brief scheduling or fsync delay.
+            readiness_redis = redis.from_url(
+                app_settings.redis_dsn(), encoding="utf-8", decode_responses=True,
+                socket_connect_timeout=app_settings.api_readiness_timeout,
+                socket_timeout=app_settings.api_readiness_timeout,
+                max_connections=2,
             )
-        app.state.readiness_pool = readiness_pool
-        redis_client = redis.from_url(
-            app_settings.redis_dsn(),
-            encoding="utf-8",
-            decode_responses=True,
-            socket_connect_timeout=0.25,
-            socket_timeout=0.25,
-        )
-        app.state.redis = redis_client
-        # Rate-limit lookups fail fast; a dependency probe has its own bounded
-        # connection and must tolerate a brief scheduling or fsync delay.
-        readiness_redis = redis.from_url(
-            app_settings.redis_dsn(), encoding="utf-8", decode_responses=True,
-            socket_connect_timeout=app_settings.api_readiness_timeout,
-            socket_timeout=app_settings.api_readiness_timeout,
-            max_connections=2,
-        )
-        app.state.readiness_redis = readiness_redis
-        app.state.settings = app_settings
-        app.state.credit_service = CreditService(pg_pool, app_settings.owner_ids())
-        auth_repository = PostgresAuthRepository(pg_pool)
-        app.state.auth_service = supplied_auth_service or WebAuthService(
-            auth_repository,
-            TelegramInitDataValidator(
-                app_settings.bot_token.get_secret_value(),
-                app_settings.web_auth_max_age_seconds,
-            ),
-            app_settings.web_session_ttl_seconds,
-            app_settings.owner_ids(),
-        )
-        audit_service = AdminAuditService(AdminAuditRepositoryPostgres(pg_pool))
-        app.state.audit_service = audit_service
-        app.state.broadcast_repository = BroadcastRepositoryPostgres(pg_pool)
-        coworking_repository = CoworkingRepositoryPostgres(pg_pool)
-        user_repository = UserRepositoryPostgres(pg_pool)
-        coworking_broadcasts = BroadcastService(
-            app.state.broadcast_repository,
-            user_repository,
-            audit_service,
-            # The API only enqueues; the bot process owns Telegram delivery.
-            None,  # type: ignore[arg-type]
-            timezone_name=app_settings.app_timezone,
-        )
-        coworking_scheduler = PersistentScheduler(
-            ScheduledJobRepositoryPostgres(pg_pool),
-            user_repository,
-            coworking_repository,
-            # The API schedules durable jobs but never starts this worker.
-            None,  # type: ignore[arg-type]
-            timezone_name=app_settings.app_timezone,
-            broadcasts=coworking_broadcasts,
-        )
-        app.state.coworking_service = CoworkingService(
-            CoworkingController(coworking_repository, user_repository),
-            coworking_scheduler,
-            coworking_broadcasts,
-            audit_service,
-        )
-        app.state.coworking_operation_repository = CoworkingOperationRepositoryPostgres(
-            pg_pool
-        )
-        app.state.notification_service = CommunityNotificationService(
-            PostgresNotificationRepository(pg_pool),
-            PostgresNotificationQueue(
+            app.state.readiness_redis = readiness_redis
+            # Export blobs can be several megabytes; isolate them from the 250ms
+            # rate-limit socket timeout so large downloads do not spuriously fail.
+            export_redis = redis.from_url(
+                app_settings.redis_dsn(),
+                encoding="utf-8",
+                decode_responses=True,
+                socket_connect_timeout=1.0,
+                socket_timeout=3.0,
+                max_connections=4,
+            )
+            app.state.export_redis = export_redis
+            app.state.settings = app_settings
+            app.state.credit_service = CreditService(pg_pool, app_settings.owner_ids())
+            auth_repository = PostgresAuthRepository(pg_pool)
+            app.state.auth_service = supplied_auth_service or WebAuthService(
+                auth_repository,
+                TelegramInitDataValidator(
+                    app_settings.bot_token.get_secret_value(),
+                    app_settings.web_auth_max_age_seconds,
+                ),
+                app_settings.web_session_ttl_seconds,
+                app_settings.owner_ids(),
+            )
+            audit_service = AdminAuditService(AdminAuditRepositoryPostgres(pg_pool))
+            app.state.audit_service = audit_service
+            app.state.broadcast_repository = BroadcastRepositoryPostgres(pg_pool)
+            coworking_repository = CoworkingRepositoryPostgres(pg_pool)
+            user_repository = UserRepositoryPostgres(pg_pool)
+            coworking_broadcasts = BroadcastService(
                 app.state.broadcast_repository,
+                user_repository,
                 audit_service,
-            ),
-            app_settings.mini_app_url,
-            app_settings.app_timezone,
-        )
-        app.state.event_service = EventService(
-            PostgresEventRepository(pg_pool), audit_service
-        )
-        app.state.campaign_service = CampaignService(
-            PostgresCampaignRepository(pg_pool), audit_service
-        )
-        app.state.analytics_repository = PostgresAnalyticsRepository(pg_pool)
-        app.state.achievement_repository = PostgresAchievementRepository(pg_pool)
-        app.state.profile_repository = PostgresProfileRepository(pg_pool)
-        app.state.role_repository = PostgresRoleRepository(pg_pool)
-        app.state.tracking_repository = PostgresTrackingRepository(pg_pool)
-        app.state.attribution_repository = PostgresAttributionRepository(pg_pool)
-        app.state.privacy_repository = PostgresPrivacyRepository(pg_pool)
-        app.state.feedback_repository = PostgresFeedbackRepository(pg_pool)
-        app.state.directory_repository = PostgresDirectoryRepository(pg_pool)
-        app.state.personal_data_consent_repository = (
-            PostgresPersonalDataConsentRepository(pg_pool)
-        )
-        app.state.cms_auth_repository = PostgresCmsAuthRepository(pg_pool)
-        app.state.onboarding_repository = PostgresOnboardingRepository(pg_pool)
-        app.state.attendance_service = AttendanceService(
-            PostgresAttendanceRepository(pg_pool),
-            audit_service,
-            QrChallengeSigner(
-                app_settings.secret,
-                app_settings.qr_challenge_ttl_seconds,
-                app_settings.qr_challenge_grace_seconds,
-            ),
-            AttendanceDisplayLinkSigner(app_settings.secret),
-            app_settings.qr_session_max_seconds,
-        )
-        app.state.knowledge_service = KnowledgeService(
-            PostgresKnowledgeRepository(pg_pool),
-            audit_service,
-        )
-        app.state.participation_service = ParticipationService(
-            PostgresParticipationRepository(pg_pool),
-            audit_service,
-        )
-        app.state.series_service = SeriesService(
-            PostgresSeriesRepository(pg_pool),
-            audit_service,
-        )
-        app.state.showcase_service = ShowcaseService(
-            PostgresShowcaseRepository(pg_pool),
-            audit_service,
-        )
-        async def cleanup_sessions() -> None:
-            while True:
-                # Keep startup and login latency independent of maintenance.
-                await asyncio.sleep(300)
-                try:
-                    count = await auth_repository.cleanup_expired_sessions()
-                    if count:
-                        log.info("session_cleanup outcome=ok rows=%s", count)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    log.warning("session_cleanup outcome=error error_type=%s", type(error).__name__)
+                # The API only enqueues; the bot process owns Telegram delivery.
+                None,  # type: ignore[arg-type]
+                timezone_name=app_settings.app_timezone,
+            )
+            coworking_scheduler = PersistentScheduler(
+                ScheduledJobRepositoryPostgres(pg_pool),
+                user_repository,
+                coworking_repository,
+                # The API schedules durable jobs but never starts this worker.
+                None,  # type: ignore[arg-type]
+                timezone_name=app_settings.app_timezone,
+                broadcasts=coworking_broadcasts,
+            )
+            app.state.coworking_service = CoworkingService(
+                CoworkingController(coworking_repository, user_repository),
+                coworking_scheduler,
+                coworking_broadcasts,
+                audit_service,
+            )
+            app.state.coworking_operation_repository = CoworkingOperationRepositoryPostgres(
+                pg_pool
+            )
+            app.state.notification_service = CommunityNotificationService(
+                PostgresNotificationRepository(pg_pool),
+                PostgresNotificationQueue(
+                    app.state.broadcast_repository,
+                    audit_service,
+                ),
+                app_settings.mini_app_url,
+                app_settings.app_timezone,
+            )
+            app.state.event_service = EventService(
+                PostgresEventRepository(pg_pool), audit_service
+            )
+            app.state.campaign_service = CampaignService(
+                PostgresCampaignRepository(pg_pool), audit_service
+            )
+            app.state.analytics_repository = PostgresAnalyticsRepository(pg_pool)
+            app.state.achievement_repository = PostgresAchievementRepository(pg_pool)
+            app.state.profile_repository = PostgresProfileRepository(pg_pool)
+            app.state.role_repository = PostgresRoleRepository(pg_pool)
+            app.state.tracking_repository = PostgresTrackingRepository(pg_pool)
+            app.state.attribution_repository = PostgresAttributionRepository(pg_pool)
+            app.state.privacy_repository = PostgresPrivacyRepository(pg_pool)
+            app.state.feedback_repository = PostgresFeedbackRepository(pg_pool)
+            app.state.directory_repository = PostgresDirectoryRepository(pg_pool)
+            app.state.personal_data_consent_repository = (
+                PostgresPersonalDataConsentRepository(pg_pool)
+            )
+            app.state.cms_auth_repository = PostgresCmsAuthRepository(pg_pool)
+            app.state.onboarding_repository = PostgresOnboardingRepository(pg_pool)
+            app.state.attendance_service = AttendanceService(
+                PostgresAttendanceRepository(pg_pool, track_outcomes=app_settings.feature_analytics_enabled),
+                audit_service,
+                QrChallengeSigner(
+                    app_settings.secret,
+                    app_settings.qr_challenge_ttl_seconds,
+                    app_settings.qr_challenge_grace_seconds,
+                ),
+                AttendanceDisplayLinkSigner(app_settings.secret),
+                app_settings.qr_session_max_seconds,
+            )
+            app.state.knowledge_service = KnowledgeService(
+                PostgresKnowledgeRepository(pg_pool),
+                audit_service,
+            )
+            app.state.participation_service = ParticipationService(
+                PostgresParticipationRepository(pg_pool),
+                audit_service,
+            )
+            app.state.series_service = SeriesService(
+                PostgresSeriesRepository(pg_pool),
+                audit_service,
+            )
+            app.state.showcase_service = ShowcaseService(
+                PostgresShowcaseRepository(pg_pool),
+                audit_service,
+            )
 
-        cleanup_task = asyncio.create_task(cleanup_sessions()) if owns_pool else None
-        try:
+            async def cleanup_sessions() -> None:
+                while True:
+                    # Keep startup and login latency independent of maintenance.
+                    await asyncio.sleep(300)
+                    try:
+                        count = await auth_repository.cleanup_expired_sessions()
+                        if count:
+                            log.info("session_cleanup outcome=ok rows=%s", count)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        log.warning(
+                            "session_cleanup outcome=error error_type=%s",
+                            type(error).__name__,
+                        )
+
+            cleanup_task = asyncio.create_task(cleanup_sessions()) if owns_pool else None
             log.info(
                 "api_lifespan service=api release=%s stage=serve outcome=started",
                 release,
@@ -382,21 +418,40 @@ def create_app(
         finally:
             if cleanup_task is not None:
                 cleanup_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await cleanup_task
+                with suppress(asyncio.CancelledError, TimeoutError):
+                    await asyncio.wait_for(cleanup_task, timeout=5.0)
             log.info(
                 "api_lifespan service=api release=%s stage=shutdown outcome=started",
                 release,
             )
-            await redis_client.aclose()
-            await readiness_redis.aclose()
+            outcomes: list[bool] = []
+            if redis_client is not None:
+                outcomes.append(
+                    await _close_resource("redis", redis_client.aclose())
+                )
+            if readiness_redis is not None:
+                outcomes.append(
+                    await _close_resource("readiness_redis", readiness_redis.aclose())
+                )
+            if export_redis is not None:
+                outcomes.append(
+                    await _close_resource("export_redis", export_redis.aclose())
+                )
             if owns_pool:
                 if readiness_pool is not None:
-                    await readiness_pool.close()
-                await pg_pool.close()
+                    outcomes.append(
+                        await _close_resource("readiness_pool", readiness_pool.close())
+                    )
+                if pg_pool is not None:
+                    outcomes.append(
+                        await _close_resource("postgres_pool", pg_pool.close())
+                    )
             log.info(
-                "api_lifespan service=api release=%s stage=shutdown outcome=ok",
+                "api_lifespan service=api release=%s stage=shutdown outcome=%s "
+                "failed_steps=%s",
                 release,
+                "ok" if all(outcomes) else "partial_failure",
+                outcomes.count(False),
             )
 
     app = FastAPI(
@@ -407,22 +462,6 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.local_rate_limiter = local_rate_limiter
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=app_settings.allowed_origins(),
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=[
-            "Authorization",
-            "Content-Type",
-            "Idempotency-Key",
-            "X-Client-Request-ID",
-            "X-Request-ID",
-        ],
-        expose_headers=["Server-Timing", "X-Request-ID"],
-        max_age=600,
-    )
-
     app.add_middleware(
         RequestBudgetMiddleware,
         max_inflight=app_settings.api_max_inflight,
@@ -517,7 +556,8 @@ def create_app(
                 )
                 temporary = isinstance(error, (
                     DatabaseBusy, TimeoutError, asyncpg.QueryCanceledError,
-                    asyncpg.LockNotAvailableError, asyncpg.PostgresConnectionError,
+                    asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError,
+                    asyncpg.PostgresConnectionError,
                 ))
                 response = JSONResponse(
                     status_code=503 if temporary else 500,
@@ -567,6 +607,23 @@ def create_app(
         finally:
             reset_request_id(request_id_token)
 
+    # Register CORS outermost so 429/500/503 responses from inner middleware retain CORS headers.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.allowed_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Client-Request-ID",
+            "X-Request-ID",
+        ],
+        expose_headers=["Server-Timing", "X-Request-ID"],
+        max_age=600,
+    )
+
     @app.get("/health/live", tags=["health"])
     async def live() -> dict[str, str]:
         return {"status": "ok"}
@@ -601,15 +658,18 @@ def create_app(
                 await getattr(request.app.state, "readiness_redis", request.app.state.redis).ping()
         except Exception as error:
             log.warning(
-                "readiness_check request_id=%s dependency=redis outcome=error "
+                "readiness_check request_id=%s dependency=redis outcome=degraded "
                 "duration_ms=%s error_type=%s",
                 getattr(request.state, "request_id", "unknown"),
                 round((monotonic() - redis_started_at) * 1000, 1),
                 type(error).__name__,
             )
             return JSONResponse(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                content={"status": "not_ready"},
+                status_code=status.HTTP_200_OK,
+                content={
+                    "status": "degraded",
+                    "warnings": ["redis_unavailable"],
+                },
             )
         return JSONResponse(content={"status": "ok"})
 

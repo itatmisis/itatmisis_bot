@@ -108,6 +108,7 @@ class PostgresAttributionRepository:
             )
         except asyncpg.UniqueViolationError as error:
             raise ValueError("unit slug already exists in this community") from error
+        assert row is not None
         return OrganizationUnitSummary(**dict(row))
 
     async def create_partner(self, *, payload: PartnerCreate) -> PartnerSummary:
@@ -128,6 +129,7 @@ class PostgresAttributionRepository:
             )
         except asyncpg.UniqueViolationError as error:
             raise ValueError("partner slug already exists in this community") from error
+        assert row is not None
         return PartnerSummary(**dict(row))
 
     async def backfill(
@@ -274,7 +276,7 @@ class PostgresAttributionRepository:
 
 
 async def validate_attribution_scope(
-    connection: asyncpg.Connection,
+    connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
     *,
     community_id: int,
     values: AttributionFields,
@@ -338,7 +340,7 @@ async def validate_attribution_scope(
 
 
 async def replace_attribution(
-    connection: asyncpg.Connection,
+    connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
     *,
     entity_type: str,
     entity_id: int,

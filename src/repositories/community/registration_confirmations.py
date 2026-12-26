@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import asyncpg
 
 from community.consents import PERSONAL_DATA_CONSENT_VERSION
-from community.participation import ParticipationError
+from community.participation import ApplicationWithdrawal, ParticipationError
 from community.registration_confirmations import (
     DAY_REMINDER_ID,
     ConfirmationAnswer,
@@ -96,6 +96,7 @@ class ConfirmationResponse:
     event_id: int
     withdrawal_recipients: list[int]
     whole_team: bool
+    withdrawal: ApplicationWithdrawal | None = None
 
 
 class PostgresRegistrationConfirmations:
@@ -104,7 +105,10 @@ class PostgresRegistrationConfirmations:
 
     @staticmethod
     async def _destination(
-        connection: asyncpg.Connection, event_id: int, *, lock: bool = False
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        event_id: int,
+        *,
+        lock: bool = False,
     ) -> asyncpg.Record | None:
         return await connection.fetchrow(
             """
@@ -118,7 +122,10 @@ class PostgresRegistrationConfirmations:
         )
 
     @staticmethod
-    async def _recipients(connection: asyncpg.Connection, event_id: int) -> list[asyncpg.Record]:
+    async def _recipients(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        event_id: int,
+    ) -> list[asyncpg.Record]:
         return await connection.fetch(
             """
             WITH people AS (
@@ -146,7 +153,10 @@ class PostgresRegistrationConfirmations:
         )
 
     @staticmethod
-    async def _latest(connection: asyncpg.Connection, event_id: int) -> ConfirmationBatch | None:
+    async def _latest(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        event_id: int,
+    ) -> ConfirmationBatch | None:
         row = await connection.fetchrow(
             """
             SELECT broadcast.scheduled_at, broadcast.status, broadcast.recipient_count,
@@ -408,6 +418,7 @@ class PostgresRegistrationConfirmations:
             if row is None:
                 return None
             recipients: list[int] = []
+            withdrawn = None
             whole_team = row["team_id"] is not None and row["applicant_id"] == user_id
             if answer == "declined":
                 if row["applicant_id"] == user_id:
@@ -417,7 +428,7 @@ class PostgresRegistrationConfirmations:
                     )
                     if withdrawn is None:
                         return None
-                    _, recipients = withdrawn
+                    recipients = withdrawn.recipients
                 else:
                     removed = await connection.fetchval(
                         "DELETE FROM event_team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id",
@@ -442,4 +453,4 @@ class PostgresRegistrationConfirmations:
                 """,
                 broadcast_id, user_id, answer, recipients,
             )
-            return ConfirmationResponse(answer, row["event_id"], recipients, whole_team)
+            return ConfirmationResponse(answer, row["event_id"], recipients, whole_team, withdrawn)

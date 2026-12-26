@@ -8,8 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from community.access import ResourceScope, has_permission
 from bot.settings import Settings
-from community.analytics import AnalyticsSummary, ConsultantDashboard, UsageAnalyticsDashboard
+from community.analytics import (
+    AnalyticsSummary,
+    ConsultantDashboard,
+    UsageAnalyticsDashboard,
+)
 from repositories.community import PostgresAnalyticsRepository
+from web.analytics_period import PeriodFilter, analytics_period_filter
 from web.dependencies import CurrentUser, get_analytics_repository, get_settings
 
 
@@ -45,7 +50,9 @@ async def consultant_dashboard(
         PostgresAnalyticsRepository, Depends(get_analytics_repository)
     ],
 ) -> ConsultantDashboard:
-    if not has_permission(user, "consultant.dashboard.read", ResourceScope(community_id=1)):
+    if not has_permission(
+        user, "consultant.dashboard.read", ResourceScope(community_id=1)
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     return await repository.consultant_dashboard()
 
@@ -57,14 +64,16 @@ async def usage_analytics(
         PostgresAnalyticsRepository, Depends(get_analytics_repository)
     ],
     settings: Annotated[Settings, Depends(get_settings)],
+    period: Annotated[PeriodFilter, Depends(analytics_period_filter)],
     community_id: int = Query(default=1, gt=0),
-    days: int = Query(default=30, ge=7, le=365),
     surface: Literal["bot", "mini_app"] | None = None,
 ) -> UsageAnalyticsDashboard:
     require_analytics_permission(user, settings, community_id, None)
     return await repository.usage_dashboard(
         community_id=community_id,
-        days=days,
+        days=period.days or 30,
+        from_at=period.from_at,
+        to_at=period.to_at,
         surface=surface,
     )
 
@@ -76,6 +85,7 @@ async def analytics_summary(
         PostgresAnalyticsRepository, Depends(get_analytics_repository)
     ],
     settings: Annotated[Settings, Depends(get_settings)],
+    period: Annotated[PeriodFilter, Depends(analytics_period_filter)],
     community_id: int = Query(default=1, gt=0),
     campaign_id: int | None = Query(default=None, gt=0),
 ) -> AnalyticsSummary:
@@ -83,6 +93,9 @@ async def analytics_summary(
     return await repository.summary(
         community_id=community_id,
         campaign_id=campaign_id,
+        days=period.days or "all",
+        from_at=period.from_at,
+        to_at=period.to_at,
     )
 
 

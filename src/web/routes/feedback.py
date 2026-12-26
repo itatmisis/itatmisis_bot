@@ -5,10 +5,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from community.analyst import AnalystCounts, FeedbackCount
 from community.access import ResourceScope, has_permission
 from community.feedback import FeedbackCreate, FeedbackReview, FeedbackView
 from repositories.community.feedback import PostgresFeedbackRepository
 from services.audit import AdminAuditService
+from repositories.community.analyst import AnalystReadRepository
+from web.analyst import analyst_projection, get_analyst_reads
 from web.dependencies import CurrentUser, get_audit_service, get_feedback_repository
 
 
@@ -55,15 +58,17 @@ def require_feedback_permission(user: CurrentUser) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
 
-@router.get("/admin/feedback", response_model=list[FeedbackView])
+@router.get("/admin/feedback", response_model=list[FeedbackView] | AnalystCounts[FeedbackCount])
 async def admin_feedback(
     user: CurrentUser,
     repository: Annotated[
         PostgresFeedbackRepository,
         Depends(get_feedback_repository),
     ],
-) -> list[FeedbackView]:
-    require_feedback_permission(user)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[FeedbackView] | AnalystCounts[FeedbackCount]:
+    if analyst_projection(user, ResourceScope(community_id=1), "privacy.manage"):
+        return await reads.feedback(1)
     return await repository.list_admin()
 
 

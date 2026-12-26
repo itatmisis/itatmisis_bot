@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { adminApi as api } from "./admin/api";
 import type { AchievementDefinition, EventDetails, EventAwardPreview } from "./types";
 import { Icon, LoadingState } from "./ui";
 

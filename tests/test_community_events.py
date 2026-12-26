@@ -107,8 +107,8 @@ class FakeEventRepository:
             status="scheduled",
         )
 
-    async def get_event_scope(self, event_id: int) -> tuple[int, None, None]:
-        return 1, None, None
+    async def get_event_scope(self, event_id: int) -> tuple[int, None, None, None]:
+        return 1, None, None, None
 
     async def get_approved_places(self, event_id: int) -> int:
         return 0
@@ -182,6 +182,31 @@ class EventDomainTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIsNone(event.capacity)
+
+    def test_application_requires_moderation_and_limited_keeps_both_modes(self) -> None:
+        self.assertTrue(self.payload(participation_policy="application").approval_required)
+        with self.assertRaisesRegex(ValueError, "require approval"):
+            self.payload(participation_policy="application", approval_required=False)
+        with self.assertRaisesRegex(ValueError, "cannot require approval"):
+            self.payload(approval_required=True)
+        for flag in (False, True):
+            with self.subTest(approval_required=flag):
+                event = self.payload(participation_policy="limited", capacity=4, approval_required=flag)
+                self.assertEqual(event.approval_required, flag)
+
+    def test_event_type_is_trimmed_before_length_checks(self) -> None:
+        self.assertEqual(self.payload(event_type="  competition\t").event_type, "competition")
+        self.assertEqual(EventUpdate(event_type=" " + "x" * 64).event_type, "x" * 64)
+        for value in ("   ", "x" * 65, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.payload(event_type=value)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                EventUpdate.model_validate({"event_type": value})
+
+    def test_create_does_not_ignore_unsupported_status(self) -> None:
+        for value in ("cancelled", "archived", "completed"):
+            with self.subTest(status=value), self.assertRaises(ValueError):
+                self.payload(status=value, registration_open=True)
 
     def test_custom_application_form_is_validated_and_normalized(self) -> None:
         event = self.payload(

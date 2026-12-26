@@ -43,16 +43,20 @@ jobs:
       - name: Install development dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements/dev.txt
+          python -m pip install -c requirements/production-constraints.txt -r requirements/dev.txt
       - name: Run backend unit tests
         run: python -m pytest -q tests
+      - name: Lint Python with ruff
+        run: python -m ruff check src tests scripts postgres/alembic deploy
       - name: Compile Python sources
-        run: python -m compileall -q src scripts tests integration_tests
+        run: python -m compileall -q src scripts tests integration_tests postgres/alembic deploy
+      - name: Check shell script syntax
+        run: bash -n deploy/*.sh deploy/server-backup
       - name: Type-check asynchronous database layer
         env:
           PYTHONPATH: src
         run: >-
-          python -m mypy --ignore-missing-imports
+          python -m mypy --check-untyped-defs
           src
       - name: Apply migrations and verify idempotency
         env:
@@ -65,6 +69,7 @@ jobs:
           python scripts/migrate.py
           python scripts/migrate.py
           python scripts/migrate.py --check
+          python scripts/migrate.py --current
       - name: Run PostgreSQL, Redis and web integration tests
         env:
           PYTHONPATH: src
@@ -79,7 +84,10 @@ jobs:
           REDIS_PORT: 6379
         run: python -m pytest -q integration_tests
       - name: Audit Python dependencies
-        run: python -m pip_audit -r requirements/production.txt
+        run: |
+          # Temporary ignore for GHSA-rr9w-vmjp-9cg9 (pillow==13.0.0 is latest on PyPI, no fix version yet).
+          python -m pip_audit --ignore-vuln GHSA-rr9w-vmjp-9cg9 -r requirements/production.txt
+          python -m pip_audit --ignore-vuln GHSA-rr9w-vmjp-9cg9 --no-deps -r requirements/production-constraints.txt
 
   frontend:
     runs-on: ubuntu-latest
@@ -93,6 +101,9 @@ jobs:
       - name: Install locked frontend dependencies
         working-directory: frontend
         run: npm ci
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
       - name: Type-check and build frontend
         working-directory: frontend
         run: npm run build

@@ -3,13 +3,14 @@ from __future__ import annotations
 import typing as tp
 
 from aiogram import F, Router, types
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.i18n import gettext as _
 from aiogram.utils.i18n import lazy_gettext as __
 
 from repositories.users.models import TelegramUser
 from services.profile import ProfileService
+from utils.profanity import validate_clean_text
 from services.profiles import (
     is_http_url,
     is_misis_email,
@@ -184,8 +185,8 @@ async def profile_editing(
     await start_field_edit(state, callback, callback_data.field, tg_user)
 
 
-@router.message(Command("cancel"))
-@router.message(F.text.casefold() == __("cancel"))
+@router.message(StateFilter(ProfileForm), Command("cancel"))
+@router.message(StateFilter(ProfileForm), F.text.casefold() == __("cancel"))
 async def cancel_handler(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
@@ -213,6 +214,11 @@ async def profile_public_name(
     value = " ".join((message.text or "").split())
     if not value or len(value) > 256:
         await message.answer(_("Введите имя длиной от 1 до 256 символов."))
+        return
+    try:
+        validate_clean_text(value, field_label="Отображаемое имя")
+    except ValueError as exc:
+        await message.answer(str(exc))
         return
     await _finish_text_field(message, state, tg_user, "public_name", value)
 
@@ -251,6 +257,11 @@ async def profile_group(
         await message.answer(
             _("ProfileForm error group state"), reply_markup=base_menu_reply_key()
         )
+        return
+    try:
+        validate_clean_text(value, field_label="Учебная группа")
+    except ValueError as exc:
+        await message.answer(str(exc))
         return
     await _finish_text_field(message, state, tg_user, "educational_group", value)
 
@@ -314,12 +325,20 @@ async def profile_skills(
             _("ProfileForm error skills state"), reply_markup=base_menu_reply_key()
         )
         return
+    skills = [part.strip() for part in message.text.split(",") if part.strip()]
+    try:
+        for skill in skills:
+            validate_clean_text(skill, field_label="Навыки")
+        validate_clean_text(message.text, field_label="Навыки")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
     await _finish_text_field(
         message,
         state,
         tg_user,
         "skills",
-        [part.strip() for part in message.text.split(",") if part.strip()],
+        skills,
     )
 
 
@@ -384,5 +403,10 @@ async def profile_company(
         await message.answer(
             _("ProfileForm error company state"), reply_markup=base_menu_reply_key()
         )
+        return
+    try:
+        validate_clean_text(message.text, field_label="Компания")
+    except ValueError as exc:
+        await message.answer(str(exc))
         return
     await _finish_text_field(message, state, tg_user, "company", message.text)

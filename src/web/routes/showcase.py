@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import base64
-import json
-import re
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
 from bot.settings import Settings
 
-from community.auth import WebAuthService
 from community.knowledge import KnowledgeArticle, KnowledgeArticleSummary, KnowledgeService
 from community.showcase import (
     Mentor,
@@ -21,13 +17,10 @@ from community.showcase import (
 )
 from web.dependencies import (
     CurrentUser,
-    get_auth_service,
     get_knowledge_service,
     get_settings,
     get_showcase_service,
 )
-
-from web.mentorship_exports import export_key, require_export_access
 
 
 router = APIRouter(prefix="/api/v1", tags=["showcase"])
@@ -36,26 +29,6 @@ router = APIRouter(prefix="/api/v1", tags=["showcase"])
 class PublicShowcase(BaseModel):
     opportunities: list[KnowledgeArticleSummary]
     mentors: list[MentorSummary]
-
-
-@router.get("/public/mentorship-exports/{token}", response_class=Response)
-@router.head("/public/mentorship-exports/{token}", response_class=Response, include_in_schema=False)
-async def download_mentorship_export(
-    token: str,
-    request: Request,
-    auth_service: Annotated[WebAuthService, Depends(get_auth_service)],
-) -> Response:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-        raise HTTPException(status_code=404, detail="Файл не найден")
-    cached = await request.app.state.redis.get(export_key(token))
-    if cached is None:
-        raise HTTPException(status_code=410, detail="Срок ссылки истек. Скачайте CSV еще раз")
-    document = json.loads(cached)
-    user = await auth_service.resolve_user(document["user_id"])
-    if user is None or not user.personal_data_consent.accepted:
-        raise HTTPException(status_code=403, detail="Нет доступа к файлу")
-    require_export_access(user, document["kind"])
-    return Response(content=base64.b64decode(document["content"]), headers=document["headers"])
 
 
 @router.get("/public/showcase", response_model=PublicShowcase)

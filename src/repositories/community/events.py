@@ -19,6 +19,7 @@ from community.events import (
     OccurrenceCreate,
     OccurrenceUpdate,
     OccurrenceView,
+    validate_moderation,
 )
 from community.attribution import (
     ActivityAttribution,
@@ -26,6 +27,7 @@ from community.attribution import (
     OrganizationUnitSummary,
     PartnerSummary,
 )
+from repositories.community.event_registration import SCHEDULE_STATE_SQL, schedule_is_closed
 from repositories.community.attribution import (
     replace_attribution,
     validate_attribution_scope,
@@ -55,13 +57,13 @@ def _summary(row: asyncpg.Record) -> EventSummary:
         community_id=row["community_id"],
         campaign_id=row["campaign_id"],
         series_id=row["series_id"],
-        series_type=row.get("series_type"),
-        series_title=row.get("series_title"),
+        series_type=row["series_type"],
+        series_title=row["series_title"],
         slug=row["slug"],
         title=row["title"],
         summary=row["summary"],
         cover_image_url=row["cover_image_url"],
-        event_type=row["event_type"],
+        event_type=row["event_type"].strip(),
         participation_policy=row["participation_policy"],
         capacity=row["capacity"],
         capacity_unit=row["capacity_unit"],
@@ -69,7 +71,7 @@ def _summary(row: asyncpg.Record) -> EventSummary:
         remaining_capacity=row["remaining_capacity"],
         approval_required=row["approval_required"],
         waitlist_enabled=row["waitlist_enabled"],
-        registration_open=bool(row["registration_open"]),
+        registration_open=row["registration_open"],
         alumni_relevant=bool(row["alumni_relevant"]),
         hidden_from_public=bool(row["hidden_from_public"]),
         status=row["status"],
@@ -124,6 +126,10 @@ def _attribution(row: asyncpg.Record) -> ActivityAttribution:
 
 
 ATTRIBUTION_COLUMNS = """
+        series.series_type, series.title AS series_title,
+        (e.participation_policy = 'application' OR e.approval_required) AS approval_required,
+        (e.registration_open AND e.status NOT IN ('cancelled', 'archived')
+         AND NOT COALESCE(schedule.closed, FALSE)) AS registration_open,
         e.capacity_unit,
         COALESCE(capacity_stats.approved_places, 0)::int AS approved_places,
         CASE
@@ -157,6 +163,8 @@ ATTRIBUTION_COLUMNS = """
 
 
 ATTRIBUTION_JOINS = """
+    LEFT JOIN event_series series ON series.id = e.series_id AND series.community_id = e.community_id
+    LEFT JOIN (""" + SCHEDULE_STATE_SQL + """) schedule ON schedule.event_id = e.id
     LEFT JOIN LATERAL (
         SELECT COALESCE(SUM(
             CASE
@@ -226,9 +234,7 @@ EVENT_LIST_SQL = (
         e.event_type,
         e.participation_policy,
         e.capacity,
-        e.approval_required,
         e.waitlist_enabled,
-        e.registration_open,
         e.alumni_relevant,
         e.hidden_from_public,
         e.status,
@@ -334,8 +340,7 @@ class PostgresEventRepository:
             SELECT e.id, e.community_id, e.campaign_id, e.series_id, e.slug,
                    e.title, e.summary, e.cover_image_url, e.event_type,
                    e.participation_policy,
-                   e.capacity, e.approval_required, e.waitlist_enabled,
-                   e.registration_open,
+                   e.capacity, e.waitlist_enabled,
                    e.alumni_relevant, e.hidden_from_public, e.status,
                    """
             + ATTRIBUTION_COLUMNS
@@ -396,7 +401,11 @@ class PostgresEventRepository:
     ) -> EventDetails | None:
         event = await self.pool.fetchrow(
             """
-            SELECT e.*, """
+            SELECT e.id, e.community_id, e.campaign_id, e.series_id, e.slug, e.title,
+                   e.summary, e.description, e.cover_image_url, e.event_type, e.participation_policy,
+                   e.capacity, e.team_registration_enabled, e.waitlist_enabled, e.feedback_open,
+                   e.application_form, e.rejection_message, e.alumni_relevant, e.hidden_from_public,
+                   e.base_points, e.bonus_points_limit, e.status, """
             + ATTRIBUTION_COLUMNS
             + """ TRUE AS attribution_loaded
             FROM events AS e
@@ -457,12 +466,14 @@ class PostgresEventRepository:
             community_id=event["community_id"],
             campaign_id=event["campaign_id"],
             series_id=event["series_id"],
+            series_type=event["series_type"],
+            series_title=event["series_title"],
             slug=event["slug"],
             title=event["title"],
             summary=event["summary"],
             description=event["description"],
             cover_image_url=event["cover_image_url"],
-            event_type=event["event_type"],
+            event_type=event["event_type"].strip(),
             participation_policy=event["participation_policy"],
             capacity=event["capacity"],
             capacity_unit=event["capacity_unit"],
@@ -471,7 +482,7 @@ class PostgresEventRepository:
             approval_required=event["approval_required"],
             team_registration_enabled=event["team_registration_enabled"],
             waitlist_enabled=event["waitlist_enabled"],
-            registration_open=bool(event["registration_open"]),
+            registration_open=event["registration_open"],
             feedback_open=bool(event.get("feedback_open", False)),
             application_form=_application_form(event["application_form"]),
             rejection_message=event["rejection_message"],
@@ -493,6 +504,7 @@ class PostgresEventRepository:
                     community_id=payload.community_id,
                     values=payload,
                 )
+                await self._validate_series_scope(connection, payload.series_id, payload.community_id)
                 event_id = await connection.fetchval(
                     """
                     INSERT INTO events (
@@ -593,10 +605,26 @@ class PostgresEventRepository:
                 )
         return int(event_id)
 
+    @staticmethod
+    async def _validate_series_scope(
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
+        series_id: int | None,
+        community_id: int,
+    ) -> None:
+        if series_id is not None and not await connection.fetchval(
+            "SELECT EXISTS(SELECT 1 FROM event_series WHERE id = $1 AND community_id = $2)",
+            series_id, community_id,
+        ):
+            raise ValueError("series is outside the event community")
+
     async def update_event(self, *, event_id: int, payload: EventUpdate) -> bool:
         fields = payload.model_dump(exclude_unset=True)
         if not fields:
             return False
+        # Status-only PATCH is used by the archive/cancel buttons. Close admission
+        # along with the status; never override a contradictory explicit request.
+        if fields.get("status") in {"cancelled", "archived"}:
+            fields.setdefault("registration_open", False)
         allowed = {
             "campaign_id",
             "series_id",
@@ -648,6 +676,18 @@ class PostgresEventRepository:
                 )
                 if current is None:
                     return False
+                # Validate the merged state under the same lock as the write: a
+                # simultaneous PATCH may have changed the other half of the pair.
+                if {"participation_policy", "approval_required"}.intersection(fields):
+                    validate_moderation(
+                        fields.get("participation_policy", current["participation_policy"]),
+                        fields.get("approval_required", current["approval_required"]),
+                    )
+                if fields.get("registration_open") is True and (
+                    fields.get("status", current["status"]) in {"cancelled", "archived"}
+                    or await schedule_is_closed(connection, event_id)
+                ):
+                    raise ValueError("cannot open registration for a cancelled, archived or completed event")
                 resulting_campaign_id = fields.get(
                     "campaign_id", current["campaign_id"]
                 )
@@ -658,12 +698,7 @@ class PostgresEventRepository:
                 ):
                     raise ValueError("campaign is outside the event community")
                 resulting_series_id = fields.get("series_id", current["series_id"])
-                if resulting_series_id is not None and not await connection.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM event_series WHERE id = $1 AND community_id = $2)",
-                    resulting_series_id,
-                    current["community_id"],
-                ):
-                    raise ValueError("series is outside the event community")
+                await self._validate_series_scope(connection, resulting_series_id, current["community_id"])
                 current_units = await connection.fetch(
                     """
                     SELECT club_id, relationship FROM activity_clubs
@@ -840,18 +875,34 @@ class PostgresEventRepository:
     async def get_event_scope(
         self,
         event_id: int,
-    ) -> tuple[int, int | None, int | None] | None:
+    ) -> tuple[int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT community_id, campaign_id, series_id
-            FROM events
-            WHERE id = $1
+            SELECT
+                event.community_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM events AS event
+            WHERE event.id = $1
             """,
             event_id,
         )
         if row is None:
             return None
-        return row["community_id"], row["campaign_id"], row["series_id"]
+        return (
+            row["community_id"],
+            row["campaign_id"],
+            row["series_id"],
+            row["lead_club_id"],
+        )
 
     async def get_approved_places(self, event_id: int) -> int:
         return int(
@@ -965,6 +1016,106 @@ class PostgresEventRepository:
             attended=[_summary(row) for row in attended_rows],
         )
 
+    async def list_past_appeal_occurrences(
+        self,
+        *,
+        user_id: int,
+        days: int = 60,
+        limit: int = 100,
+    ) -> list[EventSummary]:
+        safe_days = max(1, min(int(days), 180))
+        safe_limit = max(1, min(int(limit), 200))
+        rows = await self.pool.fetch(
+            self._past_appeal_occurrences_sql(),
+            user_id,
+            safe_days,
+            safe_limit,
+        )
+        return [_summary(row) for row in rows]
+
+    @staticmethod
+    def _past_appeal_occurrences_sql() -> str:
+        return (
+            """
+            SELECT
+                e.id, e.community_id, e.campaign_id, e.series_id, e.slug,
+                e.title, e.summary, e.cover_image_url, e.event_type,
+                e.participation_policy,
+                e.capacity, e.waitlist_enabled,
+                e.alumni_relevant, e.hidden_from_public, e.status,
+            """
+            + ATTRIBUTION_COLUMNS
+            + """
+                occurrence.id AS occurrence_id,
+                occurrence.starts_at, occurrence.ends_at,
+                occurrence.place_name, occurrence.place_details,
+                occurrence.status AS occurrence_status,
+                occurrence.change_note,
+                EXISTS (
+                    SELECT 1 FROM event_plans plan
+                    WHERE plan.occurrence_id = occurrence.id AND plan.user_id = $1
+                ) AS planned,
+                FALSE AS attended
+            FROM event_occurrences occurrence
+            JOIN events e ON e.id = occurrence.event_id
+            """
+            + ATTRIBUTION_JOINS
+            + """
+            WHERE occurrence.status <> 'cancelled'
+              AND e.status IN ('published', 'archived')
+              AND occurrence.ends_at < CURRENT_TIMESTAMP
+              AND occurrence.starts_at >= CURRENT_TIMESTAMP - make_interval(days => $2::int)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM attendance_records attendance
+                  WHERE attendance.occurrence_id = occurrence.id
+                    AND attendance.user_id = $1
+                    AND attendance.status = 'confirmed'
+              )
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM event_plans plan
+                      WHERE plan.occurrence_id = occurrence.id
+                        AND plan.user_id = $1
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM event_applications application
+                      WHERE application.event_id = e.id
+                        AND application.user_id = $1
+                        AND application.status IN ('submitted', 'approved', 'waitlisted')
+                  )
+                  OR (
+                      e.series_id IS NOT NULL
+                      AND NOT e.hidden_from_public
+                      AND EXISTS (
+                          SELECT 1
+                          FROM content_subscriptions subscription
+                          WHERE subscription.user_id = $1
+                            AND subscription.target_type = 'series'
+                            AND subscription.target_id = e.series_id
+                      )
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM attendance_records revoked_attendance
+                      WHERE revoked_attendance.occurrence_id = occurrence.id
+                        AND revoked_attendance.user_id = $1
+                        AND revoked_attendance.status = 'revoked'
+                  )
+                  OR (
+                      e.series_id IS NULL
+                      AND e.participation_policy = 'open'
+                      AND NOT e.hidden_from_public
+                      AND e.event_type <> 'club_stand'
+                  )
+              )
+            ORDER BY occurrence.starts_at DESC, occurrence.id DESC
+            LIMIT $3
+            """
+        )
+
     @staticmethod
     def _activity_sql(table: str, activity: str) -> str:
         if (table, activity) not in {
@@ -998,11 +1149,9 @@ class PostgresEventRepository:
             """
             SELECT
                 e.id, e.community_id, e.campaign_id, e.series_id, e.slug,
-                attendance_series.series_type, attendance_series.title AS series_title,
                 e.title, e.summary, e.cover_image_url, e.event_type,
                 e.participation_policy,
-                e.capacity, e.approval_required, e.waitlist_enabled,
-                e.registration_open,
+                e.capacity, e.waitlist_enabled,
                 e.alumni_relevant, e.hidden_from_public, e.status,
             """
             + ATTRIBUTION_COLUMNS
@@ -1026,7 +1175,6 @@ class PostgresEventRepository:
             JOIN event_occurrences occurrence
               ON occurrence.id = selected.occurrence_id
             JOIN events e ON e.id = occurrence.event_id
-            LEFT JOIN event_series attendance_series ON attendance_series.id = e.series_id
             """
             + ATTRIBUTION_JOINS
             + f"""
@@ -1049,36 +1197,53 @@ class PostgresEventRepository:
             values.append(value)
             assignments.append(f"{field} = ${len(values)}")
         assignments.append("updated_at = CURRENT_TIMESTAMP")
-        row = await self.pool.fetchrow(
-            f"""
-            UPDATE event_occurrences
-            SET {', '.join(assignments)}
-            WHERE id = $1
-            RETURNING
-                id AS occurrence_id,
-                starts_at,
-                ends_at,
-                place_name,
-                place_details,
-                status AS occurrence_status,
-                change_note,
-                FALSE AS planned,
-                FALSE AS attended
-            """,  # noqa: S608
-            *values,
-        )
+        async with self.pool.acquire() as connection, connection.transaction():
+            # Parent first, as for registration and event edits. Concurrent edits
+            # to different dates cannot each miss the other's terminal transition.
+            event_id = await connection.fetchval(
+                """SELECT e.id FROM events e JOIN event_occurrences slot ON slot.event_id = e.id
+                   WHERE slot.id = $1 FOR UPDATE OF e""",
+                occurrence_id,
+            )
+            if event_id is None:
+                return None
+            row = await connection.fetchrow(
+                f"""
+                UPDATE event_occurrences SET {', '.join(assignments)} WHERE id = $1
+                RETURNING id AS occurrence_id, starts_at, ends_at, place_name, place_details,
+                          status AS occurrence_status, change_note, FALSE AS planned, FALSE AS attended
+                """,  # noqa: S608
+                *values,
+            )
+            if payload.status in {"cancelled", "completed"} and await schedule_is_closed(connection, event_id):
+                await connection.execute(
+                    """UPDATE events SET registration_open = FALSE, updated_at = CURRENT_TIMESTAMP
+                       WHERE id = $1 AND registration_open""",
+                    event_id,
+                )
         return _occurrence(row) if row else None
 
     async def get_occurrence_scope(
         self,
         occurrence_id: int,
-    ) -> tuple[int, int, int | None, int | None] | None:
+    ) -> tuple[int, int, int | None, int | None, int | None] | None:
         row = await self.pool.fetchrow(
             """
-            SELECT event.community_id, event.id AS event_id,
-                   event.campaign_id, event.series_id
-            FROM event_occurrences occurrence
-            JOIN events event ON event.id = occurrence.event_id
+            SELECT
+                event.community_id,
+                event.id AS event_id,
+                event.campaign_id,
+                event.series_id,
+                (
+                    SELECT link.club_id
+                    FROM activity_clubs AS link
+                    WHERE link.entity_type = 'event'
+                      AND link.entity_id = event.id
+                      AND link.relationship = 'lead'
+                    LIMIT 1
+                ) AS lead_club_id
+            FROM event_occurrences AS occurrence
+            JOIN events AS event ON event.id = occurrence.event_id
             WHERE occurrence.id = $1
             """,
             occurrence_id,
@@ -1090,4 +1255,5 @@ class PostgresEventRepository:
             row["event_id"],
             row["campaign_id"],
             row["series_id"],
+            row["lead_club_id"],
         )

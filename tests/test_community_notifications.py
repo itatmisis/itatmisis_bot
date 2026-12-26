@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 from community.notifications import (
     CommunityNotificationService,
@@ -184,9 +185,57 @@ class CommunityNotificationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         message = str(self.queue.enqueued[0]["message"])
-        self.assertIn("Привет!<br>Попробуй ещё раз &lt;позже&gt;", message)
+        self.assertIn("Привет!\nПопробуй ещё раз &lt;позже&gt;", message)
         self.assertIn("Открыть событие", message)
         self.assertNotIn("<позже>", message)
+
+
+
+    async def test_sync_and_schedule_event_reminders_avoid_n_plus_one_queries(
+        self,
+    ) -> None:
+        self.repository.recipients = list(range(1, 21))
+        occ_calls = 0
+        rec_calls = 0
+        orig_get_occ = self.repository.get_occurrence
+        orig_get_rec = self.repository.get_occurrence_recipients
+
+        async def counted_get_occ(occurrence_id: int):
+            nonlocal occ_calls
+            occ_calls += 1
+            return await orig_get_occ(occurrence_id)
+
+        async def counted_get_rec(occurrence_id: int, *, include_hidden: bool = False):
+            nonlocal rec_calls
+            rec_calls += 1
+            return await orig_get_rec(occurrence_id, include_hidden=include_hidden)
+
+        self.repository.get_occurrence = counted_get_occ  # type: ignore[method-assign]
+        self.repository.get_occurrence_recipients = counted_get_rec  # type: ignore[method-assign]
+
+        await self.service.sync_event_reminders(7, list(range(1, 21)), actor_id=99)
+        self.assertEqual(occ_calls, 1)
+        self.assertEqual(rec_calls, 1)
+
+        occ_calls = 0
+        rec_calls = 0
+        await self.service.schedule_event_reminders(7, actor_id=99)
+        self.assertEqual(occ_calls, 1)
+        self.assertEqual(rec_calls, 1)
+
+    async def test_notify_and_reschedule_occurrence_reminders_avoid_n_plus_one(
+        self,
+    ) -> None:
+        self.repository.recipients = list(range(1, 21))
+        get_occurrence = AsyncMock(wraps=self.repository.get_occurrence)
+        self.repository.get_occurrence = get_occurrence  # type: ignore[method-assign]
+
+        await self.service.notify_occurrence_changed(5, actor_id=99, now=self.now)
+        self.assertEqual(get_occurrence.await_count, 1)
+
+        get_occurrence.reset_mock()
+        await self.service.reschedule_occurrence_reminders(5, actor_id=99, now=self.now)
+        self.assertEqual(get_occurrence.await_count, 1)
 
 
 if __name__ == "__main__":

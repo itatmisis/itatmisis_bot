@@ -53,6 +53,8 @@ class UserRepositoryBase(ABC):
         username: str | None,
         is_premium: bool = False,
         language_code: str = "ru",
+        *,
+        private_contact: bool = False,
     ) -> None:
         """Сохранение данных пользователя из телеграма
 
@@ -65,6 +67,7 @@ class UserRepositoryBase(ABC):
             username (str | None): имя профиля в телеграме
             is_premium (bool, optional): является ли пользователь премиумом. Defaults to False.
             language_code (str, optional): код языка пользователя из телеграма. Defaults to "ru".
+            private_contact: пользователь написал боту или нажал кнопку в личном чате.
 
 
         Raises:

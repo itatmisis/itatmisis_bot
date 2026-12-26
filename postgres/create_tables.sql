@@ -30,6 +30,8 @@ create table if not exists profiles(
 create table if not exists subscriptions(
     id BIGINT primary key references telegram_users(id) on delete cascade,
     coworking boolean default false,
+    coworking_unavailable_reason text check (coworking_unavailable_reason in ('blocked', 'deactivated')),
+    coworking_delivery_updated_at timestamptz,
     hack_club boolean default false,
     design_club boolean default false,
     gamedev_club boolean default false,

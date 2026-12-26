@@ -1,0 +1,93 @@
+@font-face { font-family: NTSomic; font-style: normal; font-weight: 400; font-display: swap; src: url("./assets/fonts/NTSomic-Regular.woff2") format("woff2"); }
+@font-face { font-family: NTSomic; font-style: normal; font-weight: 500 600; font-display: swap; src: url("./assets/fonts/NTSomic-Medium.woff2") format("woff2"); }
+@font-face { font-family: NTSomic; font-style: normal; font-weight: 700 900; font-display: swap; src: url("./assets/fonts/NTSomic-Bold.woff2") format("woff2"); }
+
+:root {
+  /* Forces a new content-addressed stylesheet after the cached-404 incident. */
+  --frontend-asset-revision: 2026-09-07-1;
+  color-scheme: dark;
+  font-family: NTSomic, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --bg: #0e0d0f;
+  --surface: #171618;
+  --surface-raised: #1a1a1a;
+  --surface-hover: #252525;
+  --text: #fafafa;
+  --muted: rgba(250, 250, 250, .6);
+  --link: #8174e2;
+  --accent: #8174e2;
+  --accent-text: #fafafa;
+  --brand-orange: #8174e2;
+  --brand-lime: #60a5fa;
+  --brand-blue: #60a5fa;
+  --brand-violet: #8174e2;
+  --success: #5cd493;
+  --warning: #ffc766;
+  --danger: #ff7f8d;
+  --border: rgba(250, 250, 250, .08);
+  --border-strong: rgba(250, 250, 250, .14);
+  --shadow-sm: none;
+  --shadow-lg: 0 24px 72px rgba(0, 0, 0, .42);
+  --ui-space-2: 2px;
+  --ui-space-4: 4px;
+  --ui-space-6: 6px;
+  --ui-space-8: 8px;
+  --ui-space-10: 10px;
+  --ui-space-12: 12px;
+  --ui-space-14: 14px;
+  --ui-space-16: 16px;
+  --ui-space-20: 20px;
+  --ui-space-24: 24px;
+  --ui-space-32: 32px;
+  --ui-space-44: 44px;
+  --ui-radius-8: 8px;
+  --ui-radius-10: 10px;
+  --ui-radius-12: 12px;
+  --ui-radius-14: 14px;
+  --ui-radius-16: 16px;
+  --ui-radius-18: 18px;
+  --ui-radius-20: 20px;
+  --ui-radius-22: 22px;
+  --ui-radius-full: 9999px;
+  --ui-layout-content-inset: var(--ui-space-16);
+  --ui-layout-section-gap: var(--ui-space-24);
+  --ui-layout-control-gap: var(--ui-space-8);
+  --ui-font-interface: NTSomic, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --background: var(--bg);
+  --elevation-1: #171618;
+  --elevation-2: #211f23;
+  --primary: var(--text);
+  --primary-90: rgba(250, 250, 250, .9);
+  --primary-70: rgba(250, 250, 250, .7);
+  --primary-50: rgba(250, 250, 250, .5);
+  --primary-30: rgba(250, 250, 250, .3);
+  --primary-20: rgba(250, 250, 250, .2);
+  --primary-10: rgba(250, 250, 250, .1);
+  --primary-8: rgba(250, 250, 250, .08);
+  --primary-5: rgba(250, 250, 250, .05);
+  --accent-indigo: var(--accent);
+  --accent-green: var(--success);
+  --accent-red: var(--danger);
+  --accent-yellow: var(--warning);
+  --radius-sm: var(--ui-radius-12);
+  --radius-md: var(--ui-radius-16);
+  --radius-lg: var(--ui-radius-20);
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; }
+html { width: 100%; min-width: 0; min-height: 100%; overflow-x: hidden; background: var(--bg); scroll-behavior: smooth; scroll-padding-top: 64px; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { width: 100%; min-width: 0; min-height: 100vh; min-height: var(--tg-viewport-stable-height, 100vh); margin: 0; overflow-x: hidden; font-family: var(--ui-font-interface); background-color: var(--bg); background-image: linear-gradient(rgba(250, 250, 250, .028) 1px, transparent 1px), linear-gradient(90deg, rgba(250, 250, 250, .028) 1px, transparent 1px); background-position: center top; background-size: 56px 56px; color: var(--text); }
+#root { width: 100%; min-width: 0; max-width: 100%; }
+button, input, textarea, select { font: inherit; }
+button { min-height: 44px; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: not-allowed; opacity: .52; }
+input, textarea, select { color: var(--text); }
+svg { flex: 0 0 auto; }
+:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 76%, white); outline-offset: 3px; }
+::selection { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+.visually-hidden { position: absolute !important; overflow: hidden; width: 1px; height: 1px; padding: 0; margin: -1px; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.brand-logo { display: block; width: 92px; height: auto; }

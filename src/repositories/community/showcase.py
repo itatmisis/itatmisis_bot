@@ -40,6 +40,47 @@ MENTOR_BINDING_COLUMNS = """
 
 MENTORSHIP_ACTIVE_STATUSES = ("submitted", "matching", "contacted", "accepted")
 
+MENTORSHIP_REQUEST_SELECT = """
+    SELECT request.id, request.mentor_id, mentor.display_name AS mentor_name,
+           mentor.telegram_user_id AS mentor_telegram_user_id,
+           mentor_telegram.username AS mentor_telegram_username,
+           request.user_id,
+           COALESCE(NULLIF(btrim(profile.public_name), ''), NULLIF(TRIM(CONCAT_WS(' ', telegram.first_name, telegram.last_name)), ''), telegram.username, telegram.id::text) AS user_name,
+           telegram.username AS user_username,
+           request.goal, request.context, request.preferred_format,
+           request.status, request.admin_note, request.handled_by,
+           request.created_at, request.updated_at,
+           request.manager_comment,
+           COALESCE(stages.stage_history, '[]'::jsonb) AS stage_history,
+           COALESCE(stages.stage_history_complete, FALSE)
+               AS stage_history_complete
+    FROM mentorship_requests AS request
+    JOIN telegram_users AS telegram ON telegram.id = request.user_id
+    LEFT JOIN profiles AS profile ON profile.user_id = request.user_id
+    LEFT JOIN mentors AS mentor ON mentor.id = request.mentor_id
+    LEFT JOIN telegram_users AS mentor_telegram
+      ON mentor_telegram.id = mentor.telegram_user_id
+    LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object(
+                   'id', history.id,
+                   'from_status', history.from_status,
+                   'to_status', history.to_status,
+                   'entered_at', history.entered_at,
+                   'exited_at', history.exited_at
+               ) ORDER BY history.entered_at, history.id) AS stage_history,
+               bool_or(history.from_status IS NULL)
+                   AS stage_history_complete
+        FROM (
+            SELECT stage.*,
+                   LEAD(stage.entered_at) OVER (
+                       ORDER BY stage.entered_at, stage.id
+                   ) AS exited_at
+            FROM mentorship_request_stage_history AS stage
+            WHERE stage.request_id = request.id
+        ) AS history
+    ) AS stages ON TRUE
+"""
+
 
 def mentorship_request_limit_message(status: str) -> str:
     if status in MENTORSHIP_ACTIVE_STATUSES:
@@ -460,15 +501,14 @@ class PostgresShowcaseRepository:
                             str(payload.mentor_id) if payload.mentor_id else None,
                             json.dumps(properties, ensure_ascii=False),
                         )
-        requests = await self.list_requests(user_id=user_id)
-        for item in requests:
-            if item.id == int(request_id):
-                return MentorshipRequest.model_validate(item.model_dump())
+        item = await self.get_request(int(request_id))
+        if item is not None:
+            return MentorshipRequest.model_validate(item.model_dump())
         raise RuntimeError("created mentorship request could not be loaded")
 
     @staticmethod
     async def _enqueue_mentorship_notifications(
-        connection: asyncpg.Connection,
+        connection: asyncpg.Connection | asyncpg.pool.PoolConnectionProxy,
         *,
         request_id: int,
     ) -> None:
@@ -539,49 +579,33 @@ class PostgresShowcaseRepository:
             request_id,
         )
 
+    @staticmethod
+    def _admin_request(row: asyncpg.Record) -> AdminMentorshipRequest:
+        data = dict(row)
+        if isinstance(data.get("stage_history"), str):
+            data["stage_history"] = json.loads(data["stage_history"])
+        return AdminMentorshipRequest(**data)
+
+    async def get_request(
+        self, request_id: int
+    ) -> AdminMentorshipRequest | None:
+        row = await self.pool.fetchrow(
+            f"""
+            {MENTORSHIP_REQUEST_SELECT}
+            WHERE request.id = $1
+            """,
+            request_id,
+        )
+        if row is None:
+            return None
+        return self._admin_request(row)
+
     async def list_requests(
         self, *, user_id: int | None = None, status: str | None = None
     ) -> list[AdminMentorshipRequest]:
         rows = await self.pool.fetch(
-                """
-            SELECT request.id, request.mentor_id, mentor.display_name AS mentor_name,
-                   mentor.telegram_user_id AS mentor_telegram_user_id,
-                   mentor_telegram.username AS mentor_telegram_username,
-                   request.user_id,
-                   COALESCE(NULLIF(btrim(profile.public_name), ''), NULLIF(TRIM(CONCAT_WS(' ', telegram.first_name, telegram.last_name)), ''), telegram.username, telegram.id::text) AS user_name,
-                   telegram.username AS user_username,
-                   request.goal, request.context, request.preferred_format,
-                   request.status, request.admin_note, request.handled_by,
-                   request.created_at, request.updated_at,
-                   request.manager_comment,
-                   COALESCE(stages.stage_history, '[]'::jsonb) AS stage_history,
-                   COALESCE(stages.stage_history_complete, FALSE)
-                       AS stage_history_complete
-            FROM mentorship_requests AS request
-            JOIN telegram_users AS telegram ON telegram.id = request.user_id
-            LEFT JOIN profiles AS profile ON profile.user_id = request.user_id
-            LEFT JOIN mentors AS mentor ON mentor.id = request.mentor_id
-            LEFT JOIN telegram_users AS mentor_telegram
-              ON mentor_telegram.id = mentor.telegram_user_id
-            LEFT JOIN LATERAL (
-                SELECT jsonb_agg(jsonb_build_object(
-                           'id', history.id,
-                           'from_status', history.from_status,
-                           'to_status', history.to_status,
-                           'entered_at', history.entered_at,
-                           'exited_at', history.exited_at
-                       ) ORDER BY history.entered_at, history.id) AS stage_history,
-                       bool_or(history.from_status IS NULL)
-                           AS stage_history_complete
-                FROM (
-                    SELECT stage.*,
-                           LEAD(stage.entered_at) OVER (
-                               ORDER BY stage.entered_at, stage.id
-                           ) AS exited_at
-                    FROM mentorship_request_stage_history AS stage
-                    WHERE stage.request_id = request.id
-                ) AS history
-            ) AS stages ON TRUE
+            f"""
+            {MENTORSHIP_REQUEST_SELECT}
             WHERE ($1::bigint IS NULL OR request.user_id = $1)
               AND ($2::text IS NULL OR request.status = $2)
             ORDER BY request.updated_at DESC, request.id DESC
@@ -589,13 +613,7 @@ class PostgresShowcaseRepository:
             user_id,
             status,
         )
-        requests = []
-        for row in rows:
-            data = dict(row)
-            if isinstance(data.get("stage_history"), str):
-                data["stage_history"] = json.loads(data["stage_history"])
-            requests.append(AdminMentorshipRequest(**data))
-        return requests
+        return [self._admin_request(row) for row in rows]
 
     async def export_requests(self) -> list[dict[str, object]]:
         rows = await self.pool.fetch(
@@ -712,10 +730,7 @@ class PostgresShowcaseRepository:
                     )
         if result != "UPDATE 1":
             return None
-        for item in await self.list_requests():
-            if item.id == request_id:
-                return item
-        return None
+        return await self.get_request(request_id)
 
     async def withdraw_request(self, request_id: int, *, user_id: int) -> bool:
         async with self.pool.acquire() as connection:

@@ -10,6 +10,12 @@ export function achievementLabel(data: Pick<Data, 'achievement_type'>, source = 
   return source === 'acm' ? 'Активность ACM MISIS' : source === 'section' ? 'Активность в секции' : 'Утверждённый список';
 }
 
+export function subjectBasisLabel(data: Pick<Data, 'achievement_type'>, source = 'student'): string {
+  if (isParticipation(data) || source === 'acm') return 'Предмет за активность ACM';
+  if (source === 'student') return 'Предмет за победу или призовое место';
+  return source === 'section' ? 'Предмет за активность в секции' : 'Предмет по утверждённому списку';
+}
+
 export function acceptsCompetition(type: Data['achievement_type'], eventType?: string): boolean {
   return type !== 'participation' || eventType === 'sport';
 }

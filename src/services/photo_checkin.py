@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -12,9 +13,13 @@ from pathlib import Path
 from aiogram import Bot
 from aiogram.types import Document, PhotoSize
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from community.attendance import AttendanceResult, AttendanceService
 from services.qr_photo_worker import MAX_PHOTO_BYTES
+
+
+log = logging.getLogger(__name__)
 
 
 class PhotoCheckinError(ValueError):
@@ -108,9 +113,16 @@ class PhotoCheckinService:
             raise PhotoCheckinError("busy")
         self._active += 1
         try:
-            allowed = await self.redis.set(
-                f"photo-checkin:{user_id}", "1", nx=True, ex=3
-            )
+            try:
+                allowed = await self.redis.set(
+                    f"photo-checkin:{user_id}", "1", nx=True, ex=3
+                )
+            except RedisError as error:
+                log.warning(
+                    "event=photo_checkin_rate_limit outcome=degraded error_type=%s",
+                    type(error).__name__,
+                )
+                allowed = True
             if not allowed:
                 raise PhotoCheckinError("rate_limited")
             async with asyncio.timeout(12):

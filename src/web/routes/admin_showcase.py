@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import base64
 import csv
+import logging
 import secrets
 import json
 from datetime import date, datetime
 from io import StringIO
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
+from redis.exceptions import RedisError
 
 from bot.settings import Settings
+from community.analyst import AnalystCounts, MentorCount, MentorshipCount
 from community.access import ResourceScope, has_permission
 from community.showcase import (
     AdminMentorshipRequest,
@@ -26,6 +29,8 @@ from community.showcase import (
     ShowcaseService,
 )
 from community.attendance import UserLookup
+from repositories.community.analyst import AnalystReadRepository
+from web.analyst import analyst_projection, get_analyst_reads
 from web.dependencies import CurrentUser, get_settings, get_showcase_service
 
 from web.mentorship_exports import (
@@ -35,6 +40,11 @@ from web.mentorship_exports import (
 
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-showcase"])
+log = logging.getLogger("uvicorn.error")
+
+
+def _export_redis(request: Request) -> Any:
+    return getattr(request.app.state, "export_redis", None) or request.app.state.redis
 
 
 def mentorship_csv(rows: list[dict[str, object]], *, columns: list[str], filename: str) -> Response:
@@ -88,12 +98,14 @@ def require_mentor_profiles(user: CurrentUser, community_id: int = 1) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
 
-@router.get("/mentors", response_model=list[AdminMentorSummary])
+@router.get("/mentors", response_model=list[AdminMentorSummary] | AnalystCounts[MentorCount])
 async def list_mentors(
     user: CurrentUser,
     service: Annotated[ShowcaseService, Depends(get_showcase_service)],
-) -> list[AdminMentorSummary]:
-    require_mentor_profiles(user)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[AdminMentorSummary] | AnalystCounts[MentorCount]:
+    if analyst_projection(user, ResourceScope(community_id=1), "mentorship.manage", "content.write"):
+        return await reads.mentors(1)
     return await service.repository.list_admin_mentors(community_id=1)
 
 
@@ -179,13 +191,15 @@ async def update_mentor(
     return mentor
 
 
-@router.get("/mentorship/requests", response_model=list[AdminMentorshipRequest])
+@router.get("/mentorship/requests", response_model=list[AdminMentorshipRequest] | AnalystCounts[MentorshipCount])
 async def list_requests(
     user: CurrentUser,
     service: Annotated[ShowcaseService, Depends(get_showcase_service)],
     request_status: Annotated[str | None, Query(alias="status", max_length=32)] = None,
-) -> list[AdminMentorshipRequest]:
-    require_mentorship(user)
+    reads: AnalystReadRepository = Depends(get_analyst_reads),
+) -> list[AdminMentorshipRequest] | AnalystCounts[MentorshipCount]:
+    if analyst_projection(user, ResourceScope(community_id=1), "mentorship.manage"):
+        return await reads.mentorship(1, request_status)
     return await service.repository.list_requests(status=request_status)
 
 
@@ -247,11 +261,21 @@ async def prepare_mentorship_export(
     require_export_access(user, payload.kind)
     document = await build_mentorship_export(payload.kind, service.repository)
     token = secrets.token_urlsafe(32)
-    await request.app.state.redis.set(export_key(token), json.dumps({
-        "user_id": user.id, "kind": payload.kind,
-        "content": base64.b64encode(document.body).decode("ascii"),
-        "headers": dict(document.headers),
-    }), ex=EXPORT_TTL_SECONDS)
+    try:
+        await _export_redis(request).set(export_key(token), json.dumps({
+            "user_id": user.id, "kind": payload.kind,
+            "content": base64.b64encode(document.body).decode("ascii"),
+            "headers": dict(document.headers),
+        }), ex=EXPORT_TTL_SECONDS)
+    except (RedisError, TimeoutError) as error:
+        log.warning(
+            "admin_showcase_export_storage outcome=error stage=write error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Временное хранилище выгрузок недоступно. Повторите попытку позже.",
+        ) from error
     # Telegram's native downloader cannot attach the admin's session header.
     public = urlsplit(settings.mini_app_url)
     base_path = public.path.rstrip("/").rsplit("/", 1)[0]

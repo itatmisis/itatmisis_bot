@@ -27,7 +27,8 @@ from community.attendance import (
     QrChallenge,
     UserLookup,
 )
-from web.dependencies import CurrentUser, get_attendance_service, get_settings
+from community.tracking_outcomes import checkin_succeeded
+from web.dependencies import CurrentUser, TrackOutcome, get_attendance_service, get_settings
 from web.routes.admin_analytics import csv_cell
 
 
@@ -181,12 +182,13 @@ async def require_occurrence_permission(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Occurrence not found"
         )
-    community_id, event_id, campaign_id, series_id = values
+    community_id, event_id, campaign_id, series_id, lead_club_id = values
     scope = ResourceScope(
         community_id=community_id,
         event_id=event_id,
         campaign_id=campaign_id,
         series_id=series_id,
+        club_id=lead_club_id,
     )
     if not has_permission(user, "attendance.manage", scope):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
@@ -286,6 +288,7 @@ async def manual_check_in(
     occurrence_id: int,
     payload: ManualCheckInRequest,
     user: CurrentUser,
+    track_outcome: TrackOutcome,
     service: Annotated[AttendanceService, Depends(get_attendance_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AttendanceResult:
@@ -293,11 +296,13 @@ async def manual_check_in(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disabled")
     await require_occurrence_permission(occurrence_id, user, service)
     try:
-        return await service.manual_check_in(
+        result = await service.manual_check_in(
             occurrence_id,
             user_id=payload.user_id,
             actor_id=user.id,
         )
+        checkin_succeeded(track_outcome, result, "manual")
+        return result
     except AttendanceNotFound as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
@@ -380,12 +385,16 @@ async def search_users(
     user: CurrentUser,
     service: Annotated[AttendanceService, Depends(get_attendance_service)],
     query: str = "",
-    limit: int = 20,
+    limit: int = 15,
 ) -> list[UserLookup]:
     await require_occurrence_permission(occurrence_id, user, service)
+    trimmed = query[:100]
+    normalized = trimmed.strip().lstrip("@")
+    if not normalized or (not normalized.isdigit() and len(normalized) < 3):
+        return []
     return await service.repository.search_users(
-        query=query[:100],
-        limit=max(1, min(limit, 50)),
+        query=trimmed,
+        limit=max(1, min(limit, 15)),
     )
 
 
