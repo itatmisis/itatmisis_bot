@@ -9,6 +9,12 @@ from zoneinfo import ZoneInfo
 
 import asyncpg
 
+from academic_credit.catalog_match import (
+    catalog_canonical_key,
+    find_similar_catalog_items,
+    name_matches_catalog,
+    teachers_match,
+)
 from academic_credit.models import (
     Access,
     AchievementSave,
@@ -453,11 +459,19 @@ class CreditService:
         return [
             rowdict(r)
             for r in await self.pool.fetch(
-                "SELECT * FROM ac_catalog WHERE campaign_id=$1 AND kind=$2 ORDER BY data->>'name'",
+                "SELECT * FROM ac_catalog WHERE campaign_id=$1 AND kind=$2 ORDER BY verified DESC, data->>'name'",
                 campaign_id,
                 kind,
             )
         ]
+
+    async def find_similar_catalog(
+        self, user, campaign_id: int, kind: str, name: str = "", teacher: str = "", limit: int = 5
+    ) -> list[dict]:
+        if kind not in ("course", "competition"):
+            raise CreditError("Неверный справочник", 422)
+        items = await self.list_catalog(user, campaign_id, kind)
+        return find_similar_catalog_items(items, kind, name=name, teacher=teacher, limit=max(1, min(limit, 20)))
 
     async def save_catalog(
         self, user, campaign_id, kind, payload: Catalog, catalog_id=None, verified=False
@@ -466,11 +480,7 @@ class CreditService:
             raise CreditError("Неверный справочник", 422)
         if kind == "course" and not payload.teacher:
             raise CreditError("Укажите преподавателя", 422)
-        canonical = (
-            key(payload.name)
-            + "|"
-            + key(payload.teacher if kind == "course" else payload.held_on)
-        )
+        canonical = catalog_canonical_key(kind, payload.name, payload.teacher, payload.held_on)
         data = payload.model_dump(mode="json")
         async with self.pool.acquire() as db, db.transaction():
             await self.campaign(campaign_id, db, lock_mode="SHARE")
@@ -517,6 +527,19 @@ class CreditService:
                     int(content_changed or verification_revoked),
                 )
             else:
+                if kind == "course" and not verified:
+                    existing_rows = await db.fetch(
+                        "SELECT * FROM ac_catalog WHERE campaign_id=$1 AND kind=$2 ORDER BY verified DESC",
+                        campaign_id,
+                        kind,
+                    )
+                    for row in existing_rows or []:
+                        existing = rowdict(row)
+                        existing_data = existing.get("data") or {}
+                        if name_matches_catalog(payload.name, existing_data) and teachers_match(
+                            payload.teacher, str(existing_data.get("teacher") or "")
+                        ):
+                            return existing
                 result = await db.fetchrow(
                     """INSERT INTO ac_catalog(id,campaign_id,kind,canonical_key,data,verified,created_by)
                     VALUES($1,$2,$3,$4,$5::jsonb,$6,$7) ON CONFLICT(campaign_id,kind,canonical_key) DO NOTHING RETURNING *""",
@@ -542,6 +565,182 @@ class CreditService:
                 data={"id": str(result["id"]), "kind": kind},
             )
             return rowdict(result)
+
+    async def merge_catalog(
+        self,
+        user,
+        campaign_id: int,
+        kind: str,
+        source_id: UUID,
+        target_id: UUID,
+    ) -> dict:
+        if kind not in ("course", "competition"):
+            raise CreditError("Неверный справочник", 422)
+        if source_id == target_id:
+            raise CreditError("Выберите другую запись для объединения", 409)
+        async with self.pool.acquire() as db, db.transaction():
+            await self.require_staff(user, db, admin=True)
+            await self.campaign(campaign_id, db, lock_mode="SHARE")
+            for identifier in sorted([source_id, target_id], key=str):
+                await db.fetchrow(
+                    "SELECT id FROM ac_catalog WHERE id=$1 AND campaign_id=$2 AND kind=$3 FOR UPDATE",
+                    identifier,
+                    campaign_id,
+                    kind,
+                )
+            source = rowdict(
+                await db.fetchrow(
+                    "SELECT * FROM ac_catalog WHERE id=$1 AND campaign_id=$2 AND kind=$3",
+                    source_id,
+                    campaign_id,
+                    kind,
+                )
+            )
+            target = rowdict(
+                await db.fetchrow(
+                    "SELECT * FROM ac_catalog WHERE id=$1 AND campaign_id=$2 AND kind=$3",
+                    target_id,
+                    campaign_id,
+                    kind,
+                )
+            )
+            if source["verified"] and not target["verified"]:
+                raise CreditError(
+                    "Нельзя объединить проверенную карточку комиссии с непроверенной записью",
+                    409,
+                )
+
+            relinked = 0
+            invalidated = 0
+            target_data = dict(target["data"])
+            source_data = dict(source["data"])
+
+            # Preserve duplicate name + aliases on target card so future searches/creates resolve here.
+            merged_aliases: list[str] = []
+            seen_aliases = {key(str(target_data.get("name") or ""))}
+            for candidate in [
+                *(target_data.get("aliases") or []),
+                source_data.get("name", ""),
+                *(source_data.get("aliases") or []),
+            ]:
+                cleaned = str(candidate or "").strip()
+                norm = key(cleaned)
+                if cleaned and norm and norm not in seen_aliases:
+                    seen_aliases.add(norm)
+                    merged_aliases.append(cleaned[:300])
+            target_data["aliases"] = merged_aliases[:30]
+
+            updated_target = rowdict(
+                await db.fetchrow(
+                    "UPDATE ac_catalog SET data=$2::jsonb WHERE id=$1 RETURNING *",
+                    target_id,
+                    dump(target_data),
+                )
+            )
+
+            if kind == "course":
+                target_course_key = key(str(target_data.get("name") or ""))
+                affected = await db.fetch(
+                    "SELECT * FROM ac_records WHERE campaign_id=$1 AND kind='subject' AND data->>'course_id'=$2 FOR UPDATE",
+                    campaign_id,
+                    str(source_id),
+                )
+                for row in affected or []:
+                    rec = rowdict(row)
+                    if rec["status"] not in ("cancelled", "rejected"):
+                        conflict = await db.fetchval(
+                            """SELECT id FROM ac_records
+                            WHERE student_id=$1 AND campaign_id=$2 AND kind='subject'
+                              AND course_key=$3 AND status NOT IN ('cancelled','rejected') AND id<>$4
+                            LIMIT 1""",
+                            rec["student_id"],
+                            campaign_id,
+                            target_course_key,
+                            rec["id"],
+                        )
+                        if conflict:
+                            raise CreditError(
+                                "У одного из студентов уже есть активная заявка по целевому предмету. Сначала разберите конфликт заявок.",
+                                409,
+                            )
+                    rec_data = dict(rec["data"])
+                    rec_data["course_id"] = str(target_id)
+                    rec_data["course"] = updated_target["data"]
+                    rec_data["course_version"] = updated_target["version"]
+                    await db.execute(
+                        "UPDATE ac_records SET data=$2::jsonb, course_key=$3, updated_at=now() WHERE id=$1",
+                        rec["id"],
+                        dump(rec_data),
+                        target_course_key,
+                    )
+                    relinked += 1
+                    if (
+                        updated_target["data"].get("restricted")
+                        and not source_data.get("restricted")
+                        and rec["status"] in ("review", "approved")
+                    ):
+                        await self.invalidate(
+                            db,
+                            await self.record(rec["id"], db, True),
+                            user.id,
+                            "Предмет объединён с проверенной карточкой комиссии со специальными условиями. Ознакомьтесь с условиями и отправьте выбор повторно.",
+                        )
+                        invalidated += 1
+
+                # Also relink any imported records storing proposed_course_id
+                proposed_rows = await db.fetch(
+                    "SELECT id, data FROM ac_records WHERE campaign_id=$1 AND data->>'proposed_course_id'=$2 FOR UPDATE",
+                    campaign_id,
+                    str(source_id),
+                )
+                for row in proposed_rows or []:
+                    rec = rowdict(row)
+                    rec_data = dict(rec["data"])
+                    rec_data["proposed_course_id"] = str(target_id)
+                    await db.execute(
+                        "UPDATE ac_records SET data=$2::jsonb, updated_at=now() WHERE id=$1",
+                        rec["id"],
+                        dump(rec_data),
+                    )
+                    relinked += 1
+            else:
+                affected = await db.fetch(
+                    "SELECT * FROM ac_records WHERE campaign_id=$1 AND kind='achievement' AND data->>'competition_id'=$2 FOR UPDATE",
+                    campaign_id,
+                    str(source_id),
+                )
+                for row in affected or []:
+                    rec = rowdict(row)
+                    rec_data = dict(rec["data"])
+                    rec_data["competition_id"] = str(target_id)
+                    rec_data["competition"] = updated_target["data"]
+                    await db.execute(
+                        "UPDATE ac_records SET data=$2::jsonb, updated_at=now() WHERE id=$1",
+                        rec["id"],
+                        dump(rec_data),
+                    )
+                    relinked += 1
+
+            await db.execute("DELETE FROM ac_catalog WHERE id=$1", source_id)
+            await self.audit(
+                db,
+                user.id,
+                "catalog.merged",
+                data={
+                    "source_id": str(source_id),
+                    "target_id": str(target_id),
+                    "kind": kind,
+                    "source_name": source_data.get("name", ""),
+                    "target_name": target_data.get("name", ""),
+                    "relinked_records": relinked,
+                    "invalidated_records": invalidated,
+                },
+            )
+            return {
+                "target": updated_target,
+                "relinked_records": relinked,
+                "invalidated_records": invalidated,
+            }
 
     async def student(self, db, user, name, group):
         result = await db.fetchrow(

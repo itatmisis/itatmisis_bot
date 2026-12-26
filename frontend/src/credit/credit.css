@@ -435,3 +435,14 @@
 .ac-ai-recommendation details { margin-top: 10px; }
 .ac-ai-list-summary { font-size: .88rem; font-weight: 400; max-width: 90ch; }
 .ac-ai-list-summary strong { font-size: inherit; }
+
+.ac-similar-box { border: 1px solid color-mix(in srgb, var(--ac-primary) 34%, var(--ac-line)); background: var(--ac-pale); border-radius: var(--ui-radius-12, 12px); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.ac-similar-box > strong { font-size: 14px; font-weight: 600; color: var(--ac-ink); }
+.ac-similar-list { display: flex; flex-direction: column; gap: 8px; }
+.ac-similar-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--ac-surface); border: 1px solid var(--ac-line); }
+.ac-similar-item > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 180px; }
+.ac-similar-item strong { font-size: 14px; line-height: 1.3; color: var(--ac-ink); }
+.ac-similar-meta { font-size: 12px; line-height: 1.4; color: var(--ac-muted); }
+.ac-similar-item button { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+.ac-merge-panel { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ac-line); display: flex; flex-direction: column; gap: 10px; }
+.ac-aliases { font-size: 13px; color: var(--ac-muted); margin-top: -4px; }

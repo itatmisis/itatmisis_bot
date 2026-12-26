@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrandLogo, Icon, type IconName } from '../ui';
 import { api, dateLabel, setCreditToken, type Bootstrap, type Catalog, type RecordItem, type Student } from './api';
 import { CampaignSettings, ExportPanel, ImportLists, NotificationPanel, StaffSettings } from './AdminSettings';
+import { matchesCatalogQuery, sortCatalogItems } from './catalogMatch';
 import { CatalogEditor, Field, Notice, useAction, useCatalog } from './shared';
 import { RecordList, SubjectForm } from './Student';
 import { Viewer } from './Viewer';
@@ -20,10 +21,50 @@ const pageIcons: Record<string, IconName> = { registry: 'archive', queue: 'troph
 
 function CatalogPanel({ campaign, admin }: { campaign: number; admin: boolean }) {
   const [kind, setKind] = useState<'course' | 'competition'>('course'), [edit, setEdit] = useState<Catalog | 'new'>(), [query, setQuery] = useState('');
+  const [mergeSourceId, setMergeSourceId] = useState<string>(''), [mergeTargetId, setMergeTargetId] = useState<string>('');
   const catalog = useCatalog(campaign, kind);
-  return <><div className="ac-title-row"><h1>Справочники</h1><button onClick={() => setEdit('new')}>Добавить</button></div><div className="ac-toolbar"><select aria-label="Справочник" value={kind} onChange={e => { setKind(e.target.value as typeof kind); setEdit(undefined); }}><option value="course">Предметы, преподаватели и ограничения</option><option value="competition">Соревнования</option></select><input aria-label="Поиск в справочнике" placeholder="Название или преподаватель" value={query} onChange={e => setQuery(e.target.value)} /></div>{catalog.error && <Notice error>{catalog.error}</Notice>}
+  const mergeAction = useAction();
+  const sortedItems = sortCatalogItems(catalog.items);
+  const visibleItems = sortedItems.filter(c => matchesCatalogQuery(c, query));
+
+  function openMerge(source: Catalog) {
+    const candidates = sortedItems.filter(t => t.id !== source.id && (!source.verified || t.verified));
+    setMergeSourceId(source.id);
+    setMergeTargetId(candidates[0]?.id || '');
+  }
+
+  return <><div className="ac-title-row"><h1>Справочники</h1><button onClick={() => setEdit('new')}>Добавить</button></div><div className="ac-toolbar"><select aria-label="Справочник" value={kind} onChange={e => { setKind(e.target.value as typeof kind); setEdit(undefined); setMergeSourceId(''); }}><option value="course">Предметы, преподаватели и ограничения</option><option value="competition">Соревнования</option></select><input aria-label="Поиск в справочнике" placeholder="Название, синоним или преподаватель" value={query} onChange={e => setQuery(e.target.value)} /></div>{catalog.error && <Notice error>{catalog.error}</Notice>}{mergeAction.feedback}
     {edit && <CatalogEditor key={edit === 'new' ? kind : edit.id} campaign={campaign} kind={kind} admin={admin} item={edit === 'new' ? undefined : edit} onCancel={() => setEdit(undefined)} onSaved={() => { catalog.refresh(); setEdit(undefined); }} />}
-    {catalog.items.filter(c => (c.data.name + c.data.teacher).toLowerCase().includes(query.toLowerCase())).map(c => <div className="ac-card" key={c.id}><div className="ac-title-row"><h3>{c.data.name}</h3><span>{c.verified ? 'Проверено' : 'Нужно проверить'}</span></div><p>{kind === 'course' ? c.data.teacher : dateLabel(c.data.held_on)}</p>{c.data.restricted && <Notice>{c.data.benefit}<p className="ac-prewrap">{c.data.conditions}</p></Notice>}{admin && <button className="ac-secondary" onClick={() => setEdit(c)}>Проверить / изменить</button>}</div>)}
+    {visibleItems.map(c => {
+      const mergeTargets = sortedItems.filter(t => t.id !== c.id && (!c.verified || t.verified));
+      const isMerging = mergeSourceId === c.id;
+      return <div className="ac-card" key={c.id}>
+        <div className="ac-title-row"><h3>{c.data.name}</h3><span className={c.verified ? 'ac-status ac-status--approved' : 'ac-status ac-status--revision'}>{c.verified ? 'Проверено комиссией' : 'Нужно проверить'}</span></div>
+        <p>{kind === 'course' ? c.data.teacher : dateLabel(c.data.held_on)}</p>
+        {!!c.data.aliases?.length && <p className="ac-aliases">Синонимы: {c.data.aliases.join(', ')}</p>}
+        {c.data.restricted && <Notice>{c.data.benefit}<p className="ac-prewrap">{c.data.conditions}</p></Notice>}
+        {admin && <div className="ac-actions">
+          <button className="ac-secondary" onClick={() => setEdit(c)}>Проверить / изменить</button>
+          {mergeTargets.length > 0 && <button type="button" className="ac-secondary" onClick={() => isMerging ? setMergeSourceId('') : openMerge(c)}>{isMerging ? 'Скрыть объединение' : 'Объединить дубль'}</button>}
+        </div>}
+        {admin && isMerging && <div className="ac-merge-panel">
+          <Field label="Слить с карточкой" hint="Заявки перейдут на неё, старое название станет синонимом.">
+            <select value={mergeTargetId} onChange={e => setMergeTargetId(e.target.value)}>
+              {mergeTargets.map(t => <option key={t.id} value={t.id}>{t.verified ? '✓ ' : ''}{t.data.name} · {kind === 'course' ? t.data.teacher : dateLabel(t.data.held_on)}</option>)}
+            </select>
+          </Field>
+          <div className="ac-actions">
+            <button type="button" disabled={mergeAction.busy || !mergeTargetId} onClick={() => void mergeAction.run(async () => {
+              const res = await api<{ relinked_records: number; invalidated_records: number }>(`/catalog/${kind}/${c.id}/merge?campaign_id=${campaign}`, { target_id: mergeTargetId });
+              setMergeSourceId('');
+              catalog.refresh();
+              return res;
+            }, 'Дубль объединён, заявки перепривязаны')}>Объединить</button>
+            <button type="button" className="ac-secondary" disabled={mergeAction.busy} onClick={() => setMergeSourceId('')}>Отмена</button>
+          </div>
+        </div>}
+      </div>;
+    })}
   </>;
 }
 

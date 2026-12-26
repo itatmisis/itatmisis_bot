@@ -365,6 +365,21 @@ async def catalog(
     return await svc(request).list_catalog(user, campaign_id, kind)
 
 
+@router.get("/catalog/{kind}/similar")
+async def catalog_similar(
+    request: Request,
+    user: CurrentUser,
+    kind: Literal["competition", "course"],
+    campaign_id: int,
+    name: str = "",
+    teacher: str = "",
+    limit: int = 5,
+):
+    return await svc(request).find_similar_catalog(
+        user, campaign_id, kind, name=name, teacher=teacher, limit=limit
+    )
+
+
 @router.post("/catalog/{kind}")
 async def catalog_save(
     request: Request,
@@ -377,6 +392,24 @@ async def catalog_save(
 ):
     return await svc(request).save_catalog(
         user, campaign_id, kind, payload, catalog_id, verified
+    )
+
+
+class MergeCatalog(Input):
+    target_id: UUID
+
+
+@router.post("/catalog/{kind}/{catalog_id}/merge")
+async def catalog_merge(
+    request: Request,
+    user: CurrentUser,
+    kind: Literal["competition", "course"],
+    catalog_id: UUID,
+    campaign_id: int,
+    payload: MergeCatalog,
+):
+    return await svc(request).merge_catalog(
+        user, campaign_id, kind, catalog_id, payload.target_id
     )
 
 

@@ -121,6 +121,22 @@ class Catalog(Input):
     restricted: bool = False
     benefit: str = Field(default="Отлично / зачтено", max_length=1000)
     groups: list[str] = Field(default_factory=list, max_length=100)
+    aliases: list[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("aliases")
+    @classmethod
+    def clean_aliases(cls, value: list[str]) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for raw in value:
+            cleaned = str(raw).strip()
+            if not cleaned:
+                continue
+            norm = key(cleaned)
+            if norm and norm not in seen:
+                seen.add(norm)
+                result.append(cleaned[:300])
+        return result
 
     @field_validator("website")
     @classmethod

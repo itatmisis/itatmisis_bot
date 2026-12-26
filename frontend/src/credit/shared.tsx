@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { api, emptyCatalog, textLines, statusName, type Catalog, type CatalogData } from './api';
 import { textLength } from './validation';
 import { DateInput } from './DateInput';
+import { findSimilarCatalogItems, type CatalogOption } from './catalogMatch';
 
 export function Field({ label, children, hint, counter }: { label: string; children: ReactNode; hint?: string; counter?: { value: string; max: number } }) { return <label className="ac-field"><span>{label}</span>{children}{hint && <small>{hint}</small>}{counter && <small className={'ac-character-count' + (textLength(counter.value) > counter.max ? ' ac-character-count--error' : '')}>{textLength(counter.value)} / {counter.max} символов</small>}</label>; }
 export function Status({ value }: { value: string }) { return <span className={'ac-status ac-status--' + value}>{statusName[value] || value}</span>; }
@@ -17,10 +18,12 @@ export function useAction() {
   return { busy, error, success, run, feedback: <>{error && <Notice error>{error}</Notice>}{success && <Notice>{success}</Notice>}</> };
 }
 
-export function CatalogEditor({ campaign, kind, item, admin = false, modal = false, sportOnly = false, initialHeldOn = '', dateMin = '', dateMax = '', saveEntry, onSaved, onCancel }: { campaign: number; kind: 'competition' | 'course'; item?: Catalog; admin?: boolean; modal?: boolean; sportOnly?: boolean; initialHeldOn?: string; dateMin?: string; dateMax?: string; saveEntry?: (data: CatalogData) => Promise<Catalog>; onSaved: (v: Catalog) => void; onCancel: () => void }) {
+export function CatalogEditor({ campaign, kind, item, admin = false, modal = false, sportOnly = false, initialHeldOn = '', dateMin = '', dateMax = '', existingItems = [], onPickExisting, saveEntry, onSaved, onCancel }: { campaign: number; kind: 'competition' | 'course'; item?: Catalog; admin?: boolean; modal?: boolean; sportOnly?: boolean; initialHeldOn?: string; dateMin?: string; dateMax?: string; existingItems?: CatalogOption[]; onPickExisting?: (v: CatalogOption) => void; saveEntry?: (data: CatalogData) => Promise<Catalog>; onSaved: (v: Catalog) => void; onCancel: () => void }) {
   const [data, setData] = useState<CatalogData>(item?.data || { ...emptyCatalog, held_on: initialHeldOn, event_type: sportOnly ? 'sport' : emptyCatalog.event_type });
   const [verified, setVerified] = useState(item?.verified || false);
   const [groups, setGroups] = useState(data.groups.join('\n'));
+  const [aliases, setAliases] = useState((data.aliases || []).join('\n'));
+  const similarItems = !admin && !item && kind === 'course' ? findSimilarCatalogItems(existingItems, 'course', data.name, data.teacher, 4) : [];
   const action = useAction();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -42,7 +45,8 @@ export function CatalogEditor({ campaign, kind, item, admin = false, modal = fal
     const details = (e.target as HTMLElement).closest('details');
     if (details) details.open = true;
   }} onSubmit={e => { e.preventDefault(); e.stopPropagation(); void action.run(async () => {
-    const saved = saveEntry ? await saveEntry(data) : await api<Catalog>(`/catalog/${kind}?campaign_id=${campaign}${item ? '&catalog_id=' + item.id : ''}&verified=${admin && verified}`, { ...data, groups: textLines(groups) });
+    const payload: CatalogData = { ...data, groups: textLines(groups), aliases: textLines(aliases) };
+    const saved = saveEntry ? await saveEntry(payload) : await api<Catalog>(`/catalog/${kind}?campaign_id=${campaign}${item ? '&catalog_id=' + item.id : ''}&verified=${admin && verified}`, payload);
     if (sportOnly && saved.data.event_type !== 'sport') throw new Error('В списке уже есть соревнование с таким названием и датой. У него указан другой вид. Проверьте название и дату. Если они верны, попросите комиссию исправить вид соревнования.');
     onSaved(saved);
   }); }}>
@@ -56,9 +60,24 @@ export function CatalogEditor({ campaign, kind, item, admin = false, modal = fal
         <Field label="Результат для студента" hint="Например: «Повышение оценки на 1 балл». Этот текст попадёт в уведомление и приложение."><input required value={data.benefit} onChange={e => change('benefit', e.target.value)} /></Field>
         <Field label="Условия преподавателя"><textarea required={data.restricted} value={data.conditions} onChange={e => change('conditions', e.target.value)} /></Field>
         <Field label="Только для групп (по одной в строке)" hint="Пустое поле — для всех групп."><textarea value={groups} onChange={e => setGroups(e.target.value)} /></Field>
+        <Field label="Синонимы и альтернативные названия (по одному в строке)" hint="Например: полное название из расписания или аббревиатура (ВМСиС)."><textarea value={aliases} onChange={e => setAliases(e.target.value)} /></Field>
         <label className="ac-check"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />Название, преподаватель и условия проверены</label>
         {item && <Notice>Изменение условий вернёт незавершённые заявки по этому предмету на согласование.</Notice>}
       </>}
+      {!admin && similarItems.length > 0 && <div className="ac-similar-box" role="region" aria-label="Похожие предметы в справочнике">
+        <strong>Похоже, этот предмет уже есть</strong>
+        
+        <div className="ac-similar-list">
+          {similarItems.map(match => <div key={match.id} className="ac-similar-item">
+            <div>
+              <strong>{match.data.name}</strong>
+              <div className="ac-similar-meta">{match.data.teacher}{match.verified ? '' : ' · На проверке'}{match.data.restricted ? ' · Есть ограничения' : ''}</div>
+              {match.data.restricted && match.data.benefit && <small>{match.data.benefit}</small>}
+            </div>
+            {onPickExisting && <button type="button" className="ac-secondary" onClick={() => onPickExisting(match)}>Выбрать</button>}
+          </div>)}
+        </div>
+      </div>}
       {!admin && <Notice>Комиссия проверит название, преподавателя и условия перед согласованием.</Notice>}
     </> : <>
       {sportOnly ? <dl className="ac-fixed-kind"><dt>Вид соревнования</dt><dd>Спортивное программирование</dd></dl> :
