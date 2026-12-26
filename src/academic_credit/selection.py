@@ -21,13 +21,24 @@ def can_select_basis(record, campaign):
         record['status'] == 'review' and campaign['config'].get('selection_before_review', False)))
 
 
+def is_acm_participation(record):
+    return (record['kind'] == 'achievement' and record['source'] == 'student'
+            and record['data'].get('achievement_type') == 'participation')
+
+
+def selection_slot(record):
+    if is_acm_participation(record):
+        return (record['campaign_id'], record['student_id'], 'acm')
+    return record['id']
+
+
 def selection_instructions(campaign):
     rules = campaign['config'].get('rules', '')
     if not campaign['config'].get('selection_before_review', False):
         return rules
     rules = rules.replace('Это ещё не окончательное решение и не открывает выбор предмета.', 'Это еще не окончательное решение.')
     old = 'Когда откроется выбор предметов, бот уведомит студентов с подтверждёнными достижениями. Сроки объявляются отдельно для каждого семестра. Если ваше достижение подтвердят позже, выбрать предмет можно будет после подтверждения, пока выбор открыт.'
-    new = 'Когда выбор предметов открыт, предмет можно выбрать и для достижения на рассмотрении. Комиссия рассмотрит предмет после подтверждения достижения. Если достижение вернут на исправление или отклонят, выбор предмета отменится.'
+    new = 'Когда выбор предметов открыт, предмет можно выбрать и для достижения на рассмотрении. Предмет и достижение рассматриваются отдельно. Выполнение условий проверяется перед включением в итоговый список. Если достижение вернут на исправление или отклонят, выбор предмета отменится.'
     return rules.replace(old, new)
 
 
@@ -38,7 +49,7 @@ def selection_message(campaign, count):
             "По каждому достижению можно выбрать один предмет. Повторно выбрать тот же предмет по другому достижению нельзя.\n\n"
             "Дождитесь решения комиссии в разделе «Мои достижения».")
     if campaign.get('config', {}).get('selection_before_review', False):
-        text += " Предмет можно выбрать до решения по достижению. Комиссия рассмотрит предмет после подтверждения достижения."
+        text += " Предмет можно выбрать до решения по достижению. Предмет и достижение рассматриваются отдельно. Выполнение условий проверяется перед включением в итоговый список."
     if campaign.get('closes_at'):
         text += "\n\nВыбрать предмет нужно до " + campaign['closes_at'].astimezone(ZoneInfo('Europe/Moscow')).strftime('%d.%m.%Y %H:%M') + " (Москва)."
     return text
@@ -68,9 +79,12 @@ class SelectionService:
     async def summary(self, user):
         rows = await self.service.list_records(user)
         campaigns = {r['id']: r for r in [await self.service.campaign(i) for i in {v['campaign_id'] for v in rows}]}
-        available = sum(can_select_basis(r, campaigns[r['campaign_id']])
-                        and self.service.selection_available(campaigns[r['campaign_id']])
-                        and not any(c['parent_id'] == r['id'] and c['status'] not in ('rejected','cancelled') for c in rows) for r in rows)
+        parents = {r['id']: r for r in rows if r['kind'] == 'achievement'}
+        occupied = {selection_slot(parents[r['parent_id']]) for r in rows
+                    if r['kind'] == 'subject' and r['status'] not in ('rejected', 'cancelled') and r['parent_id'] in parents}
+        available = len({selection_slot(r) for r in parents.values()
+                         if can_select_basis(r, campaigns[r['campaign_id']])
+                         and self.service.selection_available(campaigns[r['campaign_id']])} - occupied)
         return {'available': available, 'pending': sum(r['kind'] == 'subject' and r['status'] == 'review' for r in rows),
                 'trial_available': bool(await self.pool.fetchval('SELECT 1 FROM ac_selection_trials WHERE user_id=$1', user.id))}
 

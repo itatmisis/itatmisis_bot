@@ -276,6 +276,8 @@ async def get_session_user(
     route = getattr(request.scope.get("route"), "path", "unknown")
     resolution_started_at = monotonic()
     if credentials is not None and credentials.scheme.lower() == "bearer":
+        if credentials.credentials.startswith("acp_") and not route.startswith("/api/v1/credit/"):
+            raise HTTPException(status_code=403, detail="Credit portal session only")
         user = await auth_service.resolve(credentials.credentials)
         resolution_kind = "web_session"
     else:

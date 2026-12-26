@@ -71,19 +71,14 @@ class UsageEventTests(unittest.TestCase):
         self.assertIsNone(AnalyticsEventCreate(event_name="mini_app_opened").action)
 
 
-    def test_aclogin_redaction_is_idempotent_for_bot_and_api(self) -> None:
-        for action in (
-            "aclogin:Mock-X_1",
-            " ACLOGIN:@fixture ",
-            "aclogin:",
-            "aclogin:<redacted>",
-        ):
-            with self.subTest(action=action):
-                self.assertEqual(normalize_bot_action(action), "aclogin:<redacted>")
-                event = AnalyticsEventCreate(
-                    event_name="bot_button_clicked", action=action
-                )
-                self.assertEqual(event.action, "aclogin:<redacted>")
+    def test_login_redaction_is_idempotent_for_bot_and_api(self) -> None:
+        for prefix in ("aclogin:", "cmslogin:"):
+            masked = prefix + "<redacted>"
+            for action in (prefix + "Mock-X_1", prefix + "cancel", f" {prefix.upper()}@fixture ", prefix, masked):
+                with self.subTest(action=action):
+                    self.assertEqual(normalize_bot_action(action), masked)
+                    event = AnalyticsEventCreate(event_name="bot_button_clicked", action=action)
+                    self.assertEqual(event.action, masked)
         self.assertEqual(normalize_bot_action("event:open:42"), "event:open:id")
         for field in ({"action": "open:<x>"}, {"source": "aclogin:<redacted>"}):
             with self.assertRaises(ValidationError):

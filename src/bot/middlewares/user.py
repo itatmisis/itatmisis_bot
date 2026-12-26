@@ -1,11 +1,21 @@
 import typing as tp
-from aiogram import BaseMiddleware
-from aiogram import types
 
+from aiogram import BaseMiddleware, types
+from aiogram.enums import ChatType
 
 from repositories.users import UserRepositoryBase
 
-# from repositories.coworking import CoworkingRepositoryBase
+
+def _private_contact(event: types.TelegramObject, user_id: int) -> bool:
+    """Group activity and chat membership updates do not reopen a private chat."""
+    if not isinstance(event, types.Update):
+        return False
+    message = event.callback_query.message if event.callback_query else event.message
+    return (
+        isinstance(message, types.Message)
+        and message.chat.type == ChatType.PRIVATE
+        and message.chat.id == user_id
+    )
 
 
 class UserMiddleware(BaseMiddleware):
@@ -68,6 +78,7 @@ class UserMiddleware(BaseMiddleware):
             aiogram_user.username,
             aiogram_user.is_premium or False,
             language_code,
+            private_contact=_private_contact(event, aiogram_user.id),
         )
         data["user_repo"] = self.user_repo
         data["tg_user"] = await self.user_repo.get_user(aiogram_user.id, True)

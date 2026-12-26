@@ -2,7 +2,7 @@ import unittest
 
 from aiogram import types
 
-from bot.middlewares.user import UserMiddleware
+from bot.middlewares.user import UserMiddleware, _private_contact
 
 
 class FakeUserRepository:
@@ -17,7 +17,10 @@ class FakeUserRepository:
         username: str | None,
         is_premium: bool = False,
         language_code: str = "ru",
+        *,
+        private_contact: bool = False,
     ) -> None:
+        self.private_contact = private_contact
         self.saved_users.append(
             (tg_id, first_name, last_name, username, is_premium, language_code)
         )
@@ -57,10 +60,16 @@ class UserMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         result = await middleware(handler, event, data)  # type: ignore[arg-type]
 
         self.assertEqual(result, "handled")
+        self.assertFalse(repository.private_contact)
         self.assertEqual(
             repository.saved_users,
             [(42, "Ada", "Lovelace", "ada", True, "en")],
         )
+
+    def test_only_own_private_chat_is_a_contact(self) -> None:
+        for kind, chat_id, expected in (("private", 42, True), ("group", -42, False), ("private", 7, False)):
+            message = types.Message(message_id=1, date=1, chat=types.Chat(id=chat_id, type=kind))
+            self.assertEqual(_private_contact(types.Update(update_id=3, message=message), 42), expected)
 
     async def test_event_without_user_passes_through(self) -> None:
         repository = FakeUserRepository()

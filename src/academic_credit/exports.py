@@ -123,10 +123,14 @@ async def _prepare_export_records(
     if is_docx:
         parent_ids = list({r["parent_id"] for r in records})
         parent_rows = await db.fetch(
-            "SELECT id, status FROM ac_records WHERE id = ANY($1::uuid[])",
+            """SELECT p.id, p.status, p.source, p.data->>'achievement_type' AS achievement_type,
+                      ch.participation, ch.attendance, ch.practice
+               FROM ac_records p LEFT JOIN ac_acm_checks ch
+                 ON ch.campaign_id=p.campaign_id AND ch.student_id=p.student_id
+               WHERE p.id = ANY($1::uuid[])""",
             parent_ids,
         )
-        parent_statuses = {str(row["id"]): row["status"] for row in parent_rows}
+        parents = {str(row["id"]): row for row in parent_rows}
 
         to_finalize = [r for r in records if r["status"] != "finalized"]
         course_ids = list({UUID(str(r["data"]["course_id"])) for r in to_finalize})
@@ -157,12 +161,19 @@ async def _prepare_export_records(
             checked_keys = set()
 
         for record in records:
-            parent_status = parent_statuses.get(str(record["parent_id"]))
-            if parent_status is None:
+            parent = parents.get(str(record["parent_id"]))
+            if parent is None:
                 raise CreditError("Запись не найдена", 404)
-            if parent_status != "approved":
+            if parent["status"] != "approved":
                 raise CreditError("В реестре есть неподтверждённое основание")
             if record["status"] != "finalized":
+                from academic_credit.acm import condition_gate
+                gate = condition_gate(record, {
+                    "kind": "achievement", "source": parent["source"],
+                    "data": {"achievement_type": parent["achievement_type"]},
+                }, parent)
+                if gate and gate["blocked"]:
+                    raise CreditError(record["name"] + ": " + gate["message"])
                 course = courses_by_id.get(str(UUID(str(record["data"]["course_id"]))))
                 if (
                     not course

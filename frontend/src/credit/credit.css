@@ -197,6 +197,9 @@
 .ac-login-actions > button, .ac-login-actions > .ac-button { flex: 1 1 auto; }
 .ac-login-actions:has(.ac-button) > button { background: var(--ac-background); border-color: var(--ac-line); color: var(--ac-muted); }
 .ac-login small { margin-top: 24px; }
+.ac-password-form { margin-top: 24px; }
+.ac-login .ac-password-form small { margin-top: 0; }
+.ac-password-form > button { width: 100%; }
 .ac-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 330px; padding: 40px 20px; text-align: center; }
 .ac-empty h2 { margin: 0 0 24px; }
 .ac-empty-icon { margin-bottom: 18px; width: 64px; height: 64px; border-radius: 20px; }
@@ -380,7 +383,49 @@
 .ac-selection-card > button { justify-self: start; }
 .ac-selection-preview { white-space: pre-wrap; }
 
+/* ACM participations and their shared course fit together without stacked card spacing. */
+.ac-root .ac-selection-card--acm { margin: 0; padding: 12px 16px; gap: 10px; }
+.ac-root .ac-selection-card--acm h2, .ac-root .ac-selection-card--acm h3, .ac-root .ac-selection-card--acm p { margin: 0; }
+.ac-acm-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; }
+.ac-acm-heading > p { color: var(--ac-muted); font-size: 13px; }
+.ac-acm-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.ac-acm-participations { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ac-acm-participations > li { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
+.ac-acm-participations > li > div { min-width: 0; }
+.ac-acm-participations .ac-text-button { max-width: 100%; min-height: 36px; text-align: left; overflow-wrap: anywhere; }
+.ac-acm-participations p { font-size: 13px; line-height: 1.4; color: var(--ac-muted); overflow-wrap: anywhere; }
+.ac-acm-choice { display: grid; gap: 12px; min-width: 0; border-left: 1px solid var(--ac-line); padding-left: 18px; }
+.ac-selection-card--acm .ac-selection-course { gap: 4px; padding-top: 0; border-top: 0; min-width: 0; }
+.ac-selection-card--acm .ac-selection-course > h3, .ac-selection-card--acm .ac-selection-course > p { overflow-wrap: anywhere; }
+.ac-selection-card--acm .ac-selection-course > p:not(.ac-eyebrow) { font-size: 13px; color: var(--ac-muted); }
+.ac-acm-course-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.ac-acm-course-footer > div:first-child { display: grid; justify-items: start; gap: 4px; }
+.ac-acm-course-footer strong { font-size: 13px; overflow-wrap: anywhere; }
+.ac-selection-card--acm .ac-notice { margin: 0; padding: 10px 12px; }
+.ac-selection-card--acm .ac-actions { gap: 6px; }
+@media (max-width: 700px) {
+  .ac-root .ac-selection-card--acm { padding: 14px; }
+  .ac-acm-content { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .ac-acm-choice { border-left: 0; border-top: 1px solid var(--ac-line); padding: 12px 0 0; }
+}
+
 /* Advisory evidence checks stay in the scrollable information pane. */
+.ac-root .ac-acm-review-row { padding: 16px; display: grid; gap: 12px; }
+.ac-acm-review-row h2, .ac-acm-review-row p { margin: 0; }
+.ac-acm-review-heading, .ac-acm-review-row > footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.ac-acm-review-heading h2 { font-size: 18px; }
+.ac-acm-review-heading p { color: var(--ac-muted); font-size: 13px; }
+.ac-acm-review-evidence { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; }
+.ac-acm-review-evidence .ac-text-button { max-width: 100%; text-align: left; overflow-wrap: anywhere; margin-right: 8px; }
+.ac-acm-review-evidence small { margin-bottom: 4px; }
+.ac-acm-condition-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ac-acm-review-row textarea { margin-top: 6px; min-height: 70px; }
+.ac-acm-review-row > .ac-notice { margin: 0; }
+@media (max-width: 700px) {
+  .ac-acm-review-evidence, .ac-acm-condition-fields { grid-template-columns: minmax(0, 1fr); }
+  .ac-acm-review-heading > .ac-status { white-space: normal; }
+}
+
 .ac-ai-recommendation { padding: 14px 16px; border: 1px solid var(--ac-border, #49444f); border-radius: 16px; margin-bottom: 20px; }
 .ac-ai-recommendation h3 { margin: 0 0 8px; }
 .ac-ai-recommendation p { white-space: pre-wrap; overflow-wrap: anywhere; }

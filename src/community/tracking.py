@@ -11,8 +11,15 @@ from community.feedback import FeedbackType
 from community.admin_telemetry import validate_admin_action_error
 
 
-ACLOGIN_ACTION_PREFIX = "aclogin:"
-REDACTED_ACLOGIN_ACTION = f"{ACLOGIN_ACTION_PREFIX}<redacted>"
+LOGIN_ACTION_PREFIXES = ("aclogin:", "cmslogin:")
+
+
+def masked_login_action(normalized: str) -> str | None:
+    for prefix in LOGIN_ACTION_PREFIXES:
+        if normalized.startswith(prefix):
+            return f"{prefix}<redacted>"
+    return None
+
 
 # Only commands actually handled by this bot (including its short-link router).
 TRACKED_BOT_COMMANDS = frozenset({
@@ -157,8 +164,8 @@ class AnalyticsEventCreate(BaseModel):
         if value is None:
             return None
         normalized = value.strip().lower()
-        if info.field_name == "action" and normalized.startswith(ACLOGIN_ACTION_PREFIX):
-            return REDACTED_ACLOGIN_ACTION
+        if info.field_name == "action" and (masked := masked_login_action(normalized)):
+            return masked
         if info.field_name == "action" and info.data.get("event_name") == "bot_button_clicked":
             normalized = canonical_button_action(normalized)
         if not SAFE_CODE.fullmatch(normalized):

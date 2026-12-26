@@ -26,16 +26,14 @@ from community.analytics import (
     UsageTotals,
 )
 from .analytics_scope import EVENT_FACTS, PEOPLE, PRODUCT_EVENT, WINDOW, resolve_period
-from community.tracking import (
-    ACLOGIN_ACTION_PREFIX,
-    REDACTED_ACLOGIN_ACTION,
-    REGCONF_KEY,
-    TRACKED_BOT_COMMANDS,
+from community.tracking import LOGIN_ACTION_PREFIXES, REGCONF_KEY
+
+
+# Match the write-time policy for historical callbacks as well.
+_MASK_LOGIN_SQL = " ".join(
+    f"WHEN lower(trim(action)) LIKE '{prefix}%' THEN '{prefix}<redacted>'"
+    for prefix in LOGIN_ACTION_PREFIXES
 )
-
-
-# Trusted application constants only, never request data.
-_TRACKED_COMMANDS_SQL = ", ".join(f"'{name}'" for name in sorted(TRACKED_BOT_COMMANDS))
 
 
 # A single input for totals, days and both sides of the action comparison.
@@ -43,8 +41,7 @@ _TRACKED_COMMANDS_SQL = ", ".join(f"'{name}'" for name in sorted(TRACKED_BOT_COM
 _PRODUCT_EVENTS_CTE = f"""
     product_events AS NOT MATERIALIZED (
         SELECT community_id, user_id, occurred_at, surface, event_name,
-               CASE WHEN lower(trim(action)) LIKE '{ACLOGIN_ACTION_PREFIX}%'
-                    THEN '{REDACTED_ACLOGIN_ACTION}'
+               CASE {_MASK_LOGIN_SQL}
                     WHEN event_name = 'bot_button_clicked' AND action LIKE 'regconf:%'
                     THEN regexp_replace(action, '{REGCONF_KEY.pattern}', 'regconf:id:')
                     WHEN event_name = 'bot_button_clicked' AND substr(action, 1, 6) = 'pf_mj:'
@@ -54,7 +51,6 @@ _PRODUCT_EVENTS_CTE = f"""
                     ELSE action END AS action
         FROM analytics_events
         WHERE {PRODUCT_EVENT}
-          AND (event_name <> 'bot_command_used' OR action IN ({_TRACKED_COMMANDS_SQL}))
     )
 """
 

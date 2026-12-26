@@ -155,6 +155,7 @@ class BroadcastRepositoryPostgres:
                     LEFT JOIN profiles AS profile
                       ON profile.user_id = subscription.id
                     WHERE subscription.coworking = TRUE
+                      AND subscription.coworking_unavailable_reason IS NULL
                       AND ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
                       AND (
                           EXISTS (
@@ -1458,6 +1459,34 @@ class BroadcastRepositoryPostgres:
                     broadcast_id,
                     PERSONAL_DATA_CONSENT_VERSION,
                 )
+                # Another run can learn of a block after this audience was frozen.
+                # Keep terminal failures intact for finish() and never cancel a live send.
+                await connection.execute(
+                    """
+                    UPDATE broadcast_deliveries AS d
+                    SET status = 'skipped', locked_at = NULL,
+                        last_error = 'coworking_recipient_ineligible'
+                    FROM broadcasts AS b
+                    WHERE d.broadcast_id = $1 AND b.id = d.broadcast_id
+                      AND b.audience = 'coworking' AND NOT b.is_test
+                      AND (
+                          d.status = 'pending'
+                          OR (d.status = 'failed' AND d.attempts < $2
+                              AND NOT COALESCE(d.last_error LIKE 'terminal:%'
+                                  OR d.last_error = 'TelegramForbiddenError', FALSE))
+                          OR (d.status = 'sending'
+                              AND d.locked_at < CURRENT_TIMESTAMP - ($3 * INTERVAL '1 second'))
+                      )
+                      AND NOT EXISTS (
+                          SELECT FROM subscriptions AS s
+                          WHERE s.id = d.user_id AND s.coworking
+                            AND s.coworking_unavailable_reason IS NULL
+                      )
+                    """,
+                    broadcast_id,
+                    max_attempts,
+                    stale_after_seconds,
+                )
                 rows = await connection.fetch(
                     """
                     WITH candidates AS (
@@ -1485,7 +1514,7 @@ class BroadcastRepositoryPostgres:
                     SET
                         status = 'sending',
                         attempts = attempts + 1,
-                        locked_at = CURRENT_TIMESTAMP,
+                        locked_at = statement_timestamp(),
                         last_error = NULL
                     FROM candidates
                     WHERE
@@ -1519,6 +1548,39 @@ class BroadcastRepositoryPostgres:
         )
 
     async def mark_failed(self, broadcast_id: str, user_id: int, error: str) -> None:
+        if error in {
+            "terminal:recipient_unavailable:blocked",
+            "terminal:recipient_unavailable:deactivated",
+        }:
+            # Record the failed attempt and pause delivery atomically. A private
+            # interaction after this attempt began wins over a late error response.
+            await self.pool.execute(
+                """
+                WITH attempt AS (
+                    SELECT broadcast_id, user_id, locked_at
+                    FROM broadcast_deliveries
+                    WHERE broadcast_id = $1 AND user_id = $2 AND status = 'sending'
+                    FOR UPDATE
+                ), failed AS (
+                    UPDATE broadcast_deliveries AS d
+                    SET status = 'failed', locked_at = NULL, last_error = $3
+                    FROM attempt AS a
+                    WHERE d.broadcast_id = a.broadcast_id AND d.user_id = a.user_id
+                    RETURNING a.broadcast_id, a.user_id, a.locked_at
+                )
+                UPDATE subscriptions AS s
+                SET coworking_unavailable_reason = split_part($3, ':', 3),
+                    coworking_delivery_updated_at = clock_timestamp()
+                FROM failed AS f JOIN broadcasts AS b ON b.id = f.broadcast_id
+                WHERE s.id = f.user_id AND b.audience = 'coworking' AND NOT b.is_test
+                  AND (s.coworking_delivery_updated_at IS NULL
+                       OR s.coworking_delivery_updated_at <= f.locked_at)
+                """,
+                broadcast_id,
+                user_id,
+                error,
+            )
+            return
         await self.pool.execute(
             """
             UPDATE broadcast_deliveries

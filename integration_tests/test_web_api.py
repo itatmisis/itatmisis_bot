@@ -146,7 +146,35 @@ class WebApiIntegrationTests(unittest.TestCase):
         self.assertEqual(published.status_code, 200, published.text)
         return campaign.json()["id"], event_id, occurrence_id
 
+    def test_cms_usage_hides_historical_login_actions(self) -> None:
+        uid = 1_450_000_000 + secrets.randbelow(10_000_000)
+        service_token = secrets.token_urlsafe(32)
+        app = create_app(settings=self._build_settings(owner_id=uid, cms_service_token=service_token))
+        with TestClient(app) as client:
+            owner, _ = self._login(client, uid)
+            assert client.portal is not None
+            call, pool = client.portal.call, app.state.pool
+            headers = {"X-ITAM-CMS-Token": service_token, "X-ITAM-CMS-Actor-Id": str(uid)}
+            try:
+                call(pool.executemany, """
+                    INSERT INTO analytics_events (community_id,user_id,surface,event_name,action)
+                    VALUES (1,$1,'bot','bot_button_clicked',$2)
+                """, [(uid, "CMSLOGIN:fixture-private"), (uid, "aclogin:fixture-private")])
+                for path, auth in (("cms", headers), ("admin", owner)):
+                    result = client.get(f"/api/v1/{path}/analytics/usage", headers=auth)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertNotIn("fixture-private", result.text)
+                    actions = {r["action"] for r in result.json()["actions"]}
+                    self.assertTrue({"aclogin:<redacted>", "cmslogin:<redacted>"} <= actions)
+            finally:
+                call(pool.execute, "DELETE FROM analytics_events WHERE user_id=$1", uid)
+
     def test_analyst_usage_masks_legacy_actions_and_counts_only_product_events(self) -> None:
+        for prefix in ("aclogin:", "cmslogin:"):
+            with self.subTest(prefix=prefix):
+                self._check_login_redaction(prefix)
+
+    def _check_login_redaction(self, prefix: str) -> None:
         owner_id = 1_400_000_000 + secrets.randbelow(100_000_000)
         analyst_id = owner_id + 1
         app = create_app(settings=self._build_settings(owner_id=owner_id))
@@ -174,8 +202,9 @@ class WebApiIntegrationTests(unittest.TestCase):
                         (community_id, user_id, occurred_at, surface, event_name, action)
                     VALUES ($1, $2, $3, $4, $5, $6)
                 """, [
-                    (community, owner_id, previous, "bot", "bot_button_clicked", "aclogin:fixture-old"),
-                    (community, owner_id, current, "bot", "bot_button_clicked", "ACLOGIN:fixture-other"),
+                    (community, owner_id, previous, "bot", "bot_button_clicked", f"{prefix}fixture-old"),
+                    (community, owner_id, current, "bot", "bot_button_clicked", f" {prefix.upper()}fixture-other"),
+                    (community, owner_id, current, "bot", "bot_command_used", "untracked"),
                     (community, analyst_id, current, "mini_app", "mini_app_opened", None),
                     *((community, analyst_id, when, "mini_app", name, None)
                       for when in (previous, current)
@@ -183,14 +212,14 @@ class WebApiIntegrationTests(unittest.TestCase):
                 ])
                 write = client.post("/api/v1/analytics/events", headers=owner, json={
                     "community_id": community, "surface": "bot", "event_name": "bot_button_clicked",
-                    "action": "aclogin:fixture-new",
+                    "action": f"{prefix}fixture-new",
                 })
                 self.assertEqual(write.status_code, 204, write.text)
                 stored = call(pool.fetchval, """
                     SELECT action FROM analytics_events WHERE community_id = $1
                     ORDER BY occurred_at DESC LIMIT 1
                 """, community)
-                self.assertEqual(stored, "aclogin:<redacted>")
+                self.assertEqual(stored, f"{prefix}<redacted>")
 
                 path = "/api/v1/admin/analytics/usage"
                 params = {"community_id": community, "days": 7}
@@ -210,7 +239,7 @@ class WebApiIntegrationTests(unittest.TestCase):
                 self.assertEqual(
                     [(row["action"], row["actions"], row["unique_users"], row["previous_actions"],
                       row["change_percent"]) for row in usage["actions"]],
-                    [("aclogin:<redacted>", 2, 1, 1, 100), (None, 1, 1, 0, None)],
+                    [(f"{prefix}<redacted>", 2, 1, 1, 100), (None, 1, 1, 0, None)],
                 )
                 mini = client.get(path, headers=analyst, params={**params, "surface": "mini_app"})
                 self.assertEqual(mini.status_code, 200, mini.text)

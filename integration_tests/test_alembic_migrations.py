@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, pool, text
 from scripts import migrate
 
 
-HEAD_REVISION = "0066_kb_word_safe_previews"
+HEAD_REVISION = "0067_server_features"
 
 
 @unittest.skipUnless(
@@ -109,7 +109,7 @@ class AlembicMigrationIntegrationTests(unittest.TestCase):
                     text("SELECT to_regclass('public.web_sessions_expires_at_idx')")
                 ).scalar()
             self.assertEqual(version, HEAD_REVISION)
-            self.assertEqual(legacy_count, 64)
+            self.assertEqual(legacy_count, 67)
             self.assertIsNotNone(analytics_idx)
             self.assertIsNotNone(sessions_idx)
         finally:

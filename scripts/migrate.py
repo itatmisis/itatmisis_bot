@@ -28,6 +28,12 @@ MIGRATION_NAME = re.compile(r"^\d{4}_[a-z0-9_]+\.sql$")
 ADVISORY_LOCK_ID = 48_544_260
 BASELINE_REVISION = "0064_baseline"
 BASELINE_MAX_PREFIX = 64
+# Adopted by revision 0067_server_features. No other new SQL files are allowed.
+ADOPTED_LEGACY_SQL = frozenset({
+    "0065_academic_credit_acm_checks.sql",
+    "0066_academic_credit_password_login.sql",
+    "0067_coworking_delivery_state.sql",
+})
 ENGINE_CONNECT_ARGS = {
     "connect_timeout": 10,
     "options": "-c lock_timeout=5000 -c statement_timeout=300000",
@@ -42,7 +48,7 @@ def validate_no_post_baseline_sql(directory: Path = MIGRATIONS_DIR) -> None:
         if not path.is_file() or path.suffix != ".sql":
             continue
         match = re.match(r"^(\d+)_", path.name)
-        if match and int(match.group(1)) > BASELINE_MAX_PREFIX:
+        if match and int(match.group(1)) > BASELINE_MAX_PREFIX and path.name not in ADOPTED_LEGACY_SQL:
             forbidden.append(path.name)
     if forbidden:
         raise RuntimeError(

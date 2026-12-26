@@ -103,6 +103,10 @@ psql -h localhost -U your_user -d your_db_name
 
 - Исторические SQL-миграции `0001`–`0064` в `postgres/migrations/` заморожены как
   единая базовая ревизия `0064_baseline` (`postgres/alembic/versions/0064_baseline_schema.py`).
+- Ревизия `0067_server_features` принимает три уже существующих SQL-файла
+  `0065`–`0067` для проверок ACM, паролей и доставки. Она сверяет полные имена
+  в `schema_migrations` и выполняет только пропущенные файлы. При откате
+  данные и отметки сохраняются, чтобы повторно не обрабатывать историю доставки.
   Добавлять новые `.sql`-файлы с номером `> 0064` в `postgres/migrations/` запрещено —
   `scripts/migrate.py` завершится с ошибкой.
 - Все новые изменения схемы добавляются ревизиями Alembic в `postgres/alembic/versions/`

@@ -292,6 +292,33 @@ class AsyncRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.jobs.complete("broadcast-1")
         self.assertEqual(await self.jobs.list_pending("broadcast"), {})
 
+    async def test_blocked_coworking_delivery_preserves_subscription_until_private_contact(self) -> None:
+        from aiogram.exceptions import TelegramForbiddenError
+        from aiogram.methods import SendMessage
+
+        await self.users.save_user(42, "Ada", None, "ada")
+        await self.accept_consent(42)
+        await self.coworking.set_coworking_notifications(42, True)
+        bot = AsyncMock()
+        bot.send_message.side_effect = TelegramForbiddenError(
+            method=SendMessage(chat_id=42, text="test"), message="bot was blocked by the user",
+        )
+        service = BroadcastService(self.broadcasts, self.users, AdminAuditService(self.audit), bot)
+        await service.enqueue(
+            actor_id=42, audience="coworking", message="test",
+            run_at=dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1), broadcast_id="coworking_test",
+        )
+        await service.execute("coworking_test")
+        bot.send_message.assert_awaited_once()
+        state = await self.pool.fetchrow(
+            "SELECT coworking,coworking_unavailable_reason FROM subscriptions WHERE id=42"
+        )
+        self.assertEqual(tuple(state), (True, "blocked"))
+        await self.users.save_user(42, "Ada", None, "ada")
+        self.assertEqual(await self.users.get_broadcast_users("coworking"), [])
+        await self.users.save_user(42, "Ada", None, "ada", private_contact=True)
+        self.assertEqual(await self.users.get_broadcast_users("coworking"), [42])
+
     async def test_broadcast_outbox_is_idempotent_and_audited(self) -> None:
         await self.users.save_user(42, "Ada", None, "ada")
         await self.accept_consent(42)

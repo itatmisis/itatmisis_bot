@@ -897,8 +897,11 @@ class TestCreditServiceLockModesAndBatchPublished(unittest.IsolatedAsyncioTestCa
         self.assertEqual(len(version_queries), 1)
         self.assertIn("unnest($1::uuid[], $2::text[])", version_queries[0])
         self.assertIn("DISTINCT ON (v.record_id)", version_queries[0])
-        # Constant total query count (ac_records + ac_versions + ac_ai_recommendations).
-        self.assertEqual(len(conn.queries), 3)
+        # One scoped profile lookup for the entire set, never one per student.
+        profiles = [q for _, q, _ in conn.queries if "FROM profiles" in q]
+        self.assertEqual(len(profiles), 1)
+        self.assertIn("ANY($1::bigint[])", profiles[0])
+        self.assertEqual(len(conn.queries), 4)
 
 
 class TestCreditExportsBatchingAndReadOnly(unittest.IsolatedAsyncioTestCase):
@@ -1069,8 +1072,8 @@ class TestCreditExportsBatchingAndReadOnly(unittest.IsolatedAsyncioTestCase):
                 return raw_subjects
             if "FROM ac_versions v" in query:
                 return []
-            if "SELECT id, status FROM ac_records WHERE id = ANY" in query:
-                return [{"id": pid, "status": "approved"} for pid in parent_ids]
+            if "FROM ac_records p LEFT JOIN ac_acm_checks" in query:
+                return [{"id": pid, "status": "approved", "source": "student", "achievement_type": "victory"} for pid in parent_ids]
             if "FROM ac_catalog WHERE id = ANY" in query:
                 return [{"id": course_id, "verified": True, "version": 1}]
             if "FROM ac_checks c" in query:
@@ -1150,7 +1153,7 @@ class TestCreditExportsBatchingAndReadOnly(unittest.IsolatedAsyncioTestCase):
                         "campaign_title": "Осень 2026",
                     }
                 ]
-            if "SELECT id, status FROM ac_records WHERE id = ANY" in query:
+            if "FROM ac_records p LEFT JOIN ac_acm_checks" in query:
                 return [{"id": parent_id, "status": "review"}]
             if "FROM ac_catalog WHERE id = ANY" in query:
                 return [{"id": course_id, "verified": True, "version": 1}]

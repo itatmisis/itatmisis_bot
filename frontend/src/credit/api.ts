@@ -1,6 +1,6 @@
 import { calendarDateLabel, isCalendarDate } from './dates';
 import { getSessionToken } from '../api';
-import { requestError } from './validation';
+import { requestError, validationMessage } from './validation';
 
 export type Member = { user_id: number; achievements: boolean; subjects: boolean; notify_uploads: boolean };
 export type CampaignConfig = { title: string; starts_on: string; ends_on: string; accepting: boolean; rules: string; members: Member[]; artifact_required: boolean; selection_before_review?: boolean; selection_notify_on_open?: boolean; order_date: string; order_number: string; signatory: string; session_label: string; restricted_wording: string };
@@ -12,9 +12,9 @@ export type CatalogData = { name: string; teacher: string; event_type: 'hackatho
 export type Catalog = { id: string; campaign_id: number; kind: 'course' | 'competition'; version: number; verified: boolean; data: CatalogData };
 export type Data = { achievement_type?: 'victory' | 'participation'; telegram_username?: string; artifact_text?: string; name: string; educational_group: string; email: string; competition_id: string | null; competition?: CatalogData; won_on: string | null; result: string; description: string; role: string; team: string; track: string; artifacts: string[]; file_ids: string[]; file_categories?: Record<string, string>; primary_file_id: string | null; accepted_rules_version: number | null; late_days?: number; course?: CatalogData; course_id?: string; course_version?: number; evidence?: string; source_list?: string; proposed_course_id?: string; rules_snapshot?: string; source_sha256?: string; source_row?: number };
 export type AIRecommendation = { version: number; verdict: 'match' | 'check' | 'issue'; conclusion: string; checked_at: string; details: { checks: string[]; evidence?: { file_id: string; filename: string; page: number; text: string }[] } };
-export type RecordItem = { id: string; campaign_id: number; campaign_title?: string; student_id: string; user_id: number | null; name: string; educational_group: string; department: string; kind: 'achievement' | 'subject'; parent_id: string | null; source: string; status: string; version: number; data: Data; updated_at: string; submitted_at: string | null; ai_recommendation?: AIRecommendation | null };
+export type RecordItem = { private_fio?: string; id: string; campaign_id: number; campaign_title?: string; student_id: string; user_id: number | null; name: string; educational_group: string; department: string; kind: 'achievement' | 'subject'; parent_id: string | null; source: string; status: string; version: number; data: Data; updated_at: string; submitted_at: string | null; ai_recommendation?: AIRecommendation | null };
 export type Material = { id: string; name: string; category: string; content_type: string; size_bytes: number };
-export type Detail = RecordItem & { can_select_subject?: boolean; basis_pending?: boolean; achievement?: RecordItem; current_version: number; versions: { version: number; created_at: string }[]; reviews: { reviewer_id: number; reviewer_name: string; decision: string; reason: string; changes: string }[]; check: { reviewer_id: number; evidence: string } | null; files: Material[]; can_review: boolean; can_preapprove: boolean; audit: { id: number; action: string; created_at: string; data: unknown }[] };
+export type Detail = RecordItem & { can_check_conditions?: boolean; can_select_subject?: boolean; basis_pending?: boolean; acm_approval?: { blocked: boolean; missing: string[]; message: string } | null; achievement?: RecordItem; current_version: number; versions: { version: number; created_at: string }[]; reviews: { reviewer_id: number; reviewer_name: string; decision: string; reason: string; changes: string }[]; check: { reviewer_id: number; evidence: string } | null; files: Material[]; can_review: boolean; can_preapprove: boolean; audit: { id: number; action: string; created_at: string; data: unknown }[] };
 export type Student = { id: string; user_id: number | null; name: string; educational_group: string; department: string };
 export type ExportJob = { id: string; format: string; state: string; error: string; created_at: string; count: number };
 
@@ -44,6 +44,10 @@ async function response(path: string, options: RequestInit = {}) {
   catch { throw new Error('Нет связи с сервером. Проверьте подключение к интернету и повторите действие.'); }
   if (!result.ok) {
     const body = await result.json().catch(() => null);
+    if (path.startsWith('/login/password') && [400, 401, 403, 410, 429].includes(result.status)) {
+      const message = validationMessage(body?.detail);
+      if (message) throw new Error(message);
+    }
     throw new Error(requestError(result.status, body?.detail, options.body instanceof File));
   }
   return result;

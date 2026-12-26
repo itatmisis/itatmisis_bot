@@ -230,6 +230,8 @@ class UserRepositoryPostgres(UserRepositoryBase):
         username: str | None,
         is_premium: bool = False,
         language_code: str = "ru",
+        *,
+        private_contact: bool = False,
     ) -> None:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
@@ -260,9 +262,14 @@ class UserRepositoryPostgres(UserRepositoryBase):
                 await connection.execute(
                     """
                     INSERT INTO subscriptions (id) VALUES ($1)
-                    ON CONFLICT (id) DO NOTHING
+                    ON CONFLICT (id) DO UPDATE
+                    SET coworking_unavailable_reason = NULL,
+                        coworking_delivery_updated_at = clock_timestamp()
+                    WHERE $2 AND (subscriptions.coworking
+                        OR subscriptions.coworking_unavailable_reason IS NOT NULL)
                     """,
                     tg_id,
+                    private_contact,
                 )
 
     async def is_admin(self, tg_id: int) -> bool:
@@ -499,6 +506,7 @@ class UserRepositoryPostgres(UserRepositoryBase):
                 FROM subscriptions AS subscription
                 LEFT JOIN profiles AS profile ON profile.user_id = subscription.id
                 WHERE subscription.coworking = TRUE
+                  AND subscription.coworking_unavailable_reason IS NULL
                   AND ($1 OR NOT COALESCE(profile.is_alumni, FALSE))
                   AND (
                       EXISTS (

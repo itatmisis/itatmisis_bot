@@ -31,6 +31,8 @@ MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 
 AC_TRUNCATE_SQL = """
 TRUNCATE TABLE
+    ac_password_accounts,
+    ac_acm_checks,
     ac_ai_recommendations,
     ac_selection_trials,
     ac_import_sources,
@@ -120,6 +122,56 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         return {"Authorization": f"Bearer {response.json()['token']}"}
+
+    def test_staff_password_is_one_time_scoped_and_revocable(self) -> None:
+        uid = 1_540_000_000 + secrets.randbelow(10_000_000)
+        root = "/api/v1/credit"
+        login = f"credit_{uid}"
+        password = secrets.token_urlsafe(24)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = create_app(settings=self._build_settings(owner_id=uid, credit_dir=tmpdir))
+            with TestClient(app) as client:
+                assert client.portal is not None
+                call, pool = client.portal.call, app.state.pool
+                owner, outsider = self._login(client, uid), self._login(client, uid + 1)
+                setup_url = f"{root}/access/{uid}/password-setup"
+                auth_url = root + "/login/password"
+
+                def issue_password(value):
+                    grant = client.post(setup_url, headers=owner, json={"login": login})
+                    self.assertEqual(grant.status_code, 200)
+                    link = {"setup_token": grant.json()["setup_token"]}
+                    info = client.post(auth_url + "/setup-info", json=link)
+                    self.assertEqual(info.json()["login"], login)
+                    payload = {**link, "password": value}
+                    result = client.post(auth_url + "/setup", json=payload)
+                    self.assertEqual(result.status_code, 200)
+                    self.assertEqual(result.headers["cache-control"], "no-store")
+                    self.assertEqual(client.post(auth_url + "/setup", json=payload).status_code, 410)
+                    return {"Authorization": "Bearer " + result.json()["token"]}
+
+                try:
+                    self.assertEqual(client.post(setup_url, headers=outsider, json={"login": login}).status_code, 403)
+                    invalid = client.post(auth_url + "/setup", json={"setup_token": password, "password": 0})
+                    self.assertEqual(invalid.status_code, 422)
+                    self.assertNotIn(password, invalid.text)
+                    first = issue_password(password)
+                    self.assertEqual(client.get(root + "/bootstrap", headers=first).status_code, 200)
+                    self.assertEqual(client.get("/api/v1/admin/analytics/usage", headers=first).status_code, 403)
+                    credentials = {"login": login, "password": password}
+                    response = client.post(auth_url, json=credentials)
+                    self.assertEqual(response.status_code, 200)
+                    session = {"Authorization": "Bearer " + response.json()["token"]}
+                    self.assertEqual(client.get(root + "/bootstrap", headers=session).status_code, 200)
+                    issue_password(secrets.token_urlsafe(24))
+                    self.assertEqual(client.post(auth_url, json=credentials).status_code, 401)
+                    for old in (first, session):
+                        self.assertEqual(client.get(root + "/bootstrap", headers=old).status_code, 401)
+                    self.assertEqual(client.get(root + "/bootstrap", headers=owner).status_code, 200)
+                finally:
+                    call(pool.execute, AC_TRUNCATE_SQL)
+                    call(pool.execute, "DELETE FROM personal_data_consents WHERE user_id=ANY($1::bigint[])", [uid, uid + 1])
+                    call(pool.execute, "DELETE FROM telegram_users WHERE id=ANY($1::bigint[])", [uid, uid + 1])
 
     def test_full_academic_credit_lifecycle_exports_and_scope_isolation(self) -> None:
         base_id = 1_300_000_000 + secrets.randbelow(50_000_000)
@@ -858,9 +910,15 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
                 finally:
                     client.portal.call(cleanup)
 
-    def test_restricted_course_requires_condition_check_before_approval_and_appendix3_docx(
+    def test_restricted_course_requires_condition_check_before_finalization_and_appendix3_docx(
         self,
     ) -> None:
+        self._check_restricted_course("victory")
+
+    def test_acm_conditions_and_special_course_check_are_both_required(self) -> None:
+        self._check_restricted_course("participation")
+
+    def _check_restricted_course(self, achievement_type: str) -> None:
         base_id = 1_350_000_000 + secrets.randbelow(50_000_000)
         owner_id = base_id
         reviewer_id = base_id + 1
@@ -959,7 +1017,7 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
                     # Create, upload diploma, submit, and approve achievement.
                     record_id = str(uuid4())
                     base_data = {
-                        "achievement_type": "victory",
+                        "achievement_type": achievement_type,
                         "name": "Сидорова Мария Алексеевна",
                         "educational_group": "ББИ-26-6-2",
                         "competition_id": competition_id,
@@ -1042,14 +1100,40 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
                         200,
                     )
 
-                    # Reviewer approves, but status stays 'review' until special condition check is recorded.
+                    # The vote approves the choice. Conditions still gate the actual order.
                     pre_check = client.post(
                         f"/api/v1/credit/records/{subject_id}/review",
                         headers=reviewer,
                         json={"version": 1, "decision": "approve"},
                     )
                     self.assertEqual(pre_check.status_code, 200, pre_check.text)
-                    self.assertEqual(pre_check.json()["status"], "review")
+                    self.assertEqual(pre_check.json()["status"], "approved")
+                    blocked = client.post(
+                        "/api/v1/credit/exports", headers=owner,
+                        json={"campaign_id": campaign_id, "format": "docx"},
+                    )
+                    self.assertEqual(blocked.status_code, 409, blocked.text)
+                    if achievement_type == "participation":
+                        self.assertIn("условия ACM", blocked.json()["detail"])
+                        acm = f"/api/v1/credit/campaigns/{campaign_id}/acm"
+                        self.assertEqual(client.get(acm, headers=student).status_code, 403)
+                        entries = client.get(acm, headers=owner).json()
+                        self.assertEqual(len(entries), 1)
+                        self.assertEqual(entries[0]["user_id"], student_id)
+                        endpoint = acm + "/" + entries[0]["student_id"]
+                        checks = {"version": 0, "participation": "passed", "attendance": "passed", "practice": "passed"}
+                        self.assertEqual(client.post(endpoint, headers=student, json=checks).status_code, 403)
+                        self.assertEqual(client.post(endpoint, headers=owner, json=checks).status_code, 200)
+                        self.assertEqual(client.post(endpoint, headers=owner, json=checks).status_code, 409)
+                        blocked = client.post(
+                            "/api/v1/credit/exports", headers=owner,
+                            json={"campaign_id": campaign_id, "format": "docx"},
+                        )
+                        self.assertEqual(blocked.status_code, 409)
+                    self.assertIn("специальных условий", blocked.json()["detail"])
+                    self.assertEqual(client.portal.call(
+                        app.state.pool.fetchval, "SELECT status FROM ac_records WHERE id=$1", subject_id,
+                    ), "approved")
 
                     checked = client.post(
                         f"/api/v1/credit/records/{subject_id}/check",
@@ -1087,6 +1171,9 @@ class AcademicCreditE2EIntegrationTests(unittest.TestCase):
                     full_text = "\n".join(p.text for p in doc.paragraphs)
                     self.assertIn("Сдать контрольную №1 на 4+", full_text)
                     self.assertIn("Зачтено с условием", full_text)
+                    if achievement_type == "participation":
+                        after = client.post(endpoint, headers=owner, json={**checks, "version": 1, "practice": "failed"})
+                        self.assertEqual(after.status_code, 409)
                 finally:
                     client.portal.call(cleanup)
 

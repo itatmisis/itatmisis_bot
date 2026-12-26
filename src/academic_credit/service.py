@@ -661,8 +661,27 @@ class CreditService:
             result.append(record)
         if staff:
             result = await self.published_many(result)
+            await self.attach_private_names(result)
             await self.attach_ai_recommendations(result)
         return result
+
+    async def attach_private_names(self, records, db=None):
+        """Use private identity only after staff authorization and scope filtering."""
+        user_ids = list({r["user_id"] for r in records if r.get("user_id") is not None})
+        if not user_ids:
+            return
+        names = {
+            r["user_id"]: r["fio"].strip()
+            for r in await (db or self.pool).fetch(
+                "SELECT user_id,fio FROM profiles WHERE user_id=ANY($1::bigint[]) AND NULLIF(btrim(fio),'') IS NOT NULL",
+                user_ids,
+            )
+            if len(r["fio"].split()) >= 3
+        }
+        for record in records:
+            if fio := names.get(record.get("user_id")):
+                record["private_fio"] = fio
+                record["name"] = fio
 
     async def attach_ai_recommendations(self, records, db=None):
         """Call only after staff authorization/scope filtering; exact version only."""
@@ -763,7 +782,12 @@ class CreditService:
             else []
         )
         if access is not None:
+            await self.attach_private_names([record])
             await self.attach_ai_recommendations([record])
+        acm_gate = None
+        if access and access['role'] != 'reader':
+            from academic_credit.acm import approval_gate
+            acm_gate = await approval_gate(self.pool, record, parent if record['kind'] == 'subject' else None)
         return {
             **record,
             "current_version": current_version,
@@ -774,6 +798,15 @@ class CreditService:
             "audit": audit,
             "can_select_subject": record['kind'] == 'achievement' and can_select_basis(record, await self.campaign(record['campaign_id'])),
             "basis_pending": record["kind"] == "subject" and parent["status"] != "approved",
+            "acm_approval": acm_gate,
+            "can_check_conditions": bool(
+                access and access["role"] != "reader"
+                and record["kind"] == "subject"
+                and record["data"].get("course", {}).get("restricted", False)
+                and any(r["reviewer_id"] == user.id for r in reviews)
+                and record["version"] == current_version
+                and record["status"] in ("review", "approved")
+            ),
             "can_preapprove": record["kind"] == "achievement"
             and record["status"] == "review"
             and can_preapprove([r["decision"] for r in reviews]),
@@ -1029,6 +1062,28 @@ class CreditService:
                 raise CreditError("Заявка изменилась. Обновите страницу")
             if current and current["status"] not in ("revision", "draft", "rejected"):
                 raise CreditError("Предмет уже отправлен на согласование")
+            from academic_credit.selection import is_acm_participation
+            if is_acm_participation(parent) and (not current or current['status'] == 'rejected'):
+                # The campaign has a shared lock. Serialize competing subject
+                # choices for this student across different participation records.
+                await db.fetchval(
+                    "SELECT id FROM ac_students WHERE id=$1 FOR UPDATE", parent["student_id"]
+                )
+                existing_acm = await db.fetchval(
+                    """SELECT child.id FROM ac_records child
+                    JOIN ac_records basis ON basis.id=child.parent_id
+                    WHERE child.campaign_id=$1 AND child.student_id=$2
+                    AND child.kind='subject' AND child.status NOT IN ('rejected','cancelled')
+                    AND child.id<>$3 AND basis.kind='achievement' AND basis.source='student'
+                    AND basis.data->>'achievement_type'='participation' LIMIT 1""",
+                    campaign['id'], parent['student_id'], payload.id,
+                )
+                if existing_acm:
+                    raise CreditError(
+                        "Предмет за активность в ACM MISIS уже выбран. За два участия "
+                        "можно выбрать один предмет. Откройте «Мои достижения» — "
+                        "выбранный предмет показан в блоке ACM MISIS.", 409
+                    )
             course = rowdict(
                 await db.fetchrow(
                     "SELECT * FROM ac_catalog WHERE id=$1 AND campaign_id=$2 AND kind='course'",
@@ -1095,12 +1150,12 @@ class CreditService:
             )
             return record
 
-    async def reviewer(self, db, user, record, version):
+    async def reviewer(self, db, user, record, version, *, allow_approved=False):
         access = await self.authorize(user, record, db, staff=True)
         if (
             access["role"] == "reader"
             or record["version"] != version
-            or record["status"] != "review"
+            or record["status"] not in (("review", "approved") if allow_approved else ("review",))
         ):
             raise CreditError("Эта версия уже не находится на рассмотрении")
         if not await db.fetchval(
@@ -1117,27 +1172,8 @@ class CreditService:
             record["id"],
             record["version"],
         )
-        checked = True
-        if record["kind"] == "subject":
-            if await db.fetchval('SELECT status FROM ac_records WHERE id=$1', record['parent_id']) != 'approved':
-                checked = False
-            course = await db.fetchrow(
-                "SELECT version,verified FROM ac_catalog WHERE id=$1",
-                UUID(record["data"]["course_id"]),
-            )
-            if (
-                not course
-                or not course["verified"]
-                or course["version"] != record["data"]["course_version"]
-            ):
-                checked = False
-            if record["data"]["course"]["restricted"] and not await db.fetchval(
-                "SELECT 1 FROM ac_checks WHERE record_id=$1 AND version=$2",
-                record["id"],
-                record["version"],
-            ):
-                checked = False
-        status = review_state([r["decision"] for r in decisions], checked)
+        # Votes confirm the subject choice; eligibility is checked when issuing the order.
+        status = review_state([r["decision"] for r in decisions])
         await db.execute(
             "UPDATE ac_records SET status=$2,updated_at=now() WHERE id=$1",
             record["id"],
@@ -1159,7 +1195,7 @@ class CreditService:
                     message += " Сроки выбора предметов доступны в разделе «Мои достижения»."
             else:
                 course = record["data"]["course"]
-                message = f"Предмет «{course['name']}», преподаватель {course['teacher']}, согласован всей комиссией.\nРезультат: {course['benefit']}"
+                message = f"Выбор предмета «{course['name']}», преподаватель {course['teacher']}, подтверждён комиссией.\nПерезачёт войдёт в итоговый список после проверки достижения и выполнения условий."
             await self.notify(
                 db,
                 f"approved:{record['id']}:{record['version']}",
@@ -1192,20 +1228,6 @@ class CreditService:
                 await self.authorize(user, record, db, staff=True)
                 return record
             await self.reviewer(db, user, record, payload.version)
-            if payload.decision == "approve" and record["kind"] == "subject":
-                if await db.fetchval('SELECT status FROM ac_records WHERE id=$1', record['parent_id']) != 'approved':
-                    raise CreditError('Сначала подтвердите достижение')
-                course = await db.fetchrow(
-                    "SELECT version,verified FROM ac_catalog WHERE id=$1",
-                    UUID(record["data"]["course_id"]),
-                )
-                if (
-                    not course["verified"]
-                    or course["version"] != record["data"]["course_version"]
-                ):
-                    raise CreditError(
-                        "Сначала проверьте вариант предмета и актуальность условий"
-                    )
             await db.execute(
                 """UPDATE ac_reviews SET decision=$4,reason=$5,changes=$6,decided_at=now()
                 WHERE record_id=$1 AND version=$2 AND reviewer_id=$3""",
@@ -1244,7 +1266,7 @@ class CreditService:
         async with self.pool.acquire() as db, db.transaction():
             campaign = await self.campaign(initial["campaign_id"], db, lock_mode="SHARE")
             record = await self.record(record_id, db, True)
-            await self.reviewer(db, user, record, payload.version)
+            await self.reviewer(db, user, record, payload.version, allow_approved=True)
             if (
                 record["kind"] != "subject"
                 or not record["data"]["course"]["restricted"]
@@ -1319,12 +1341,20 @@ class CreditService:
     async def students(self, user, query=""):
         access = await self.require_staff(user)
         rows = await self.pool.fetch(
-            """SELECT s.*,s.id AS student_id FROM ac_students s
-            WHERE merged_into IS NULL AND (name ILIKE $1 OR educational_group ILIKE $1 OR user_id::text=$2) ORDER BY name""",
+            """SELECT s.*,s.id AS student_id,NULLIF(btrim(p.fio),'') AS private_fio
+            FROM ac_students s LEFT JOIN profiles p ON p.user_id=s.user_id
+            WHERE s.merged_into IS NULL AND (s.name ILIKE $1 OR p.fio ILIKE $1 OR s.educational_group ILIKE $1 OR s.user_id::text=$2)
+            ORDER BY COALESCE(NULLIF(btrim(p.fio),''),s.name)""",
             "%" + query + "%",
             query,
         )
-        return [dict(r) for r in rows if self.in_scope(access, dict(r))]
+        result = [dict(r) for r in rows if self.in_scope(access, dict(r))]
+        for student in result:
+            if len((student.get("private_fio") or "").split()) >= 3:
+                student["name"] = student["private_fio"]
+            else:
+                student.pop("private_fio", None)
+        return result
 
     async def update_student(self, user, student_id, data):
         await self.require_staff(user, admin=True)

@@ -8,19 +8,22 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import Field
+from pydantic import ConfigDict, Field, SecretStr
 
 from academic_credit.exports import ExportRequest, request_export
 from academic_credit.files import MAX_FILE_BYTES, file_path, upload
-from web.rate_limit import increment, request_identity
 from academic_credit.imports import (
     ImportCommit,
     commit as commit_import,
     preview as preview_import,
 )
 from academic_credit.login import create_login, poll_login
+from academic_credit.password_login import (
+    complete_password_setup, create_password_setup, password_login, password_setup_info,
+)
 from academic_credit.models import (
     Access,
     AchievementSave,
@@ -36,7 +39,9 @@ from academic_credit.models import (
     VersionAction,
 )
 from academic_credit.service import rowdict
+from academic_credit.acm import AcmCheckSave, AcmService
 from web.dependencies import CurrentUser, CurrentToken
+from web.rate_limit import increment, request_identity
 
 
 class CreditRoute(APIRoute):
@@ -45,16 +50,24 @@ class CreditRoute(APIRoute):
 
         async def handle(request):
             try:
-                return await handler(request)
+                response = await handler(request)
+            except RequestValidationError:
+                if "/login/password" not in request.url.path:
+                    raise
+                # Validation errors must never echo raw passwords or setup tokens.
+                response = JSONResponse({"detail": "Проверьте данные для входа."}, status_code=422)
             except CreditError as error:
-                return JSONResponse({"detail": str(error)}, status_code=error.status)
+                response = JSONResponse({"detail": str(error)}, status_code=error.status)
             except asyncpg.UniqueViolationError:
-                return JSONResponse(
+                response = JSONResponse(
                     {
                         "detail": "Такая запись уже существует. Одно достижение можно использовать для одного предмета; повторные прибавки не суммируются."
                     },
                     status_code=409,
                 )
+            if "/login" in request.url.path or request.url.path.endswith("/password-setup"):
+                response.headers["Cache-Control"] = "no-store"
+            return response
 
         return handle
 
@@ -129,6 +142,61 @@ async def login_poll(request: Request, payload: Poll):
     return await poll_login(svc(request), payload.poll_token)
 
 
+async def password_limit(request: Request, subject: str):
+    from community.auth import hash_session_token
+    identity = request_identity(request, request.app.state.settings.trusted_proxies())
+    # Redis shares limits between both API copies. Fail closed if it is unavailable.
+    try:
+        ip_count = await increment(request.app.state.redis, "credit-password:ip:" + identity, 900)
+        subject_count = await increment(request.app.state.redis, "credit-password:subject:" + hash_session_token(subject), 900)
+    except Exception:
+        raise CreditError("Вход временно недоступен. Попробуйте через минуту.", 503) from None
+    if ip_count > 40 or subject_count > 12:
+        raise CreditError("Слишком много попыток входа. Попробуйте через 15 минут.", 429)
+
+
+class PasswordLogin(Input):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    login: str = Field(max_length=100)
+    password: SecretStr
+
+
+class PasswordSetupToken(Input):
+    setup_token: str = Field(min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class PasswordSetup(PasswordSetupToken):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    password: SecretStr
+
+
+class PasswordSetupCreate(Input):
+    login: str = Field(min_length=3, max_length=64)
+
+
+@router.post("/login/password")
+async def login_password(request: Request, payload: PasswordLogin):
+    await password_limit(request, "login:" + payload.login.strip().removeprefix("@").lower())
+    return await password_login(svc(request), payload.login, payload.password.get_secret_value())
+
+
+@router.post("/login/password/setup-info")
+async def login_password_setup_info(request: Request, payload: PasswordSetupToken):
+    await password_limit(request, "setup-info:" + payload.setup_token)
+    return await password_setup_info(svc(request), payload.setup_token)
+
+
+@router.post("/login/password/setup")
+async def login_password_setup(request: Request, payload: PasswordSetup):
+    await password_limit(request, "setup:" + payload.setup_token)
+    return await complete_password_setup(svc(request), payload.setup_token, payload.password.get_secret_value())
+
+
+@router.post("/access/{user_id}/password-setup")
+async def staff_password_setup(request: Request, user: CurrentUser, user_id: int, payload: PasswordSetupCreate):
+    return await create_password_setup(svc(request), user, user_id, payload.login)
+
+
 @router.get("/bootstrap")
 async def bootstrap(request: Request, user: CurrentUser):
     return await svc(request).bootstrap(user)
@@ -142,6 +210,16 @@ def selection_service(request):
 @router.get("/selection-summary")
 async def selection_summary(request: Request, user: CurrentUser):
     return await selection_service(request).summary(user)
+
+
+@router.get("/campaigns/{campaign_id}/acm")
+async def acm_entries(request: Request, user: CurrentUser, campaign_id: int):
+    return await AcmService(svc(request)).entries(user, campaign_id)
+
+
+@router.post("/campaigns/{campaign_id}/acm/{student_id}")
+async def acm_check(request: Request, user: CurrentUser, campaign_id: int, student_id: UUID, payload: AcmCheckSave):
+    return await AcmService(svc(request)).save(user, campaign_id, student_id, payload)
 
 
 @router.get("/campaigns/{campaign_id}/selection-preview")

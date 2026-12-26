@@ -17,7 +17,15 @@ from community.analytics import (
 )
 
 
-PRODUCT_EVENT = "event_name NOT IN ('mini_app_web_vital', 'mini_app_performance')"
+from community.tracking import TRACKED_BOT_COMMANDS
+
+
+# Trusted application constants only, never request data.
+_TRACKED_COMMANDS_SQL = ", ".join(f"'{name}'" for name in sorted(TRACKED_BOT_COMMANDS))
+PRODUCT_EVENT = (
+    "event_name NOT IN ('mini_app_web_vital', 'mini_app_performance') "
+    f"AND (event_name <> 'bot_command_used' OR action IN ({_TRACKED_COMMANDS_SQL}))"
+)
 
 
 def _entities(campaign: str, surface: str) -> str:
