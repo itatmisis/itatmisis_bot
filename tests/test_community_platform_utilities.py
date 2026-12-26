@@ -289,6 +289,9 @@ class CommunityPlatformUtilityTests(unittest.TestCase):
         self.assertEqual(
             cache_control_for_path("/app/telegram-bootstrap.js"), "no-cache"
         )
+        self.assertEqual(
+            cache_control_for_path("/app/telegram-web-app.js"), "no-cache"
+        )
         self.assertEqual(cache_control_for_path("/app/boot-recovery.js"), "no-cache")
         self.assertEqual(cache_control_for_path("/app/assets/index.js"), "no-cache")
         self.assertEqual(

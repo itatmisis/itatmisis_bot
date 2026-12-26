@@ -70,7 +70,7 @@ class _MiniAppAssetParser(HTMLParser):
             if name != attribute or not value:
                 continue
             path = urlsplit(value).path
-            if "/assets/" in path or path.endswith(("/boot-recovery.js", "/telegram-bootstrap.js")):
+            if "/assets/" in path or path.endswith(("/boot-recovery.js", "/telegram-bootstrap.js", "/telegram-web-app.js")):
                 self.references.append(value)
 
 

@@ -153,6 +153,7 @@ def cache_control_for_path(path: str) -> str:
         "/app/sw.js",
         "/app/boot-recovery.js",
         "/app/telegram-bootstrap.js",
+        "/app/telegram-web-app.js",
     }:
         return "no-cache"
     return "no-store"

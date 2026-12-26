@@ -38,7 +38,7 @@ def verify(url: str) -> list[str]:
             raise RuntimeError(f"JavaScript asset has unexpected content type: {reference}: {asset_type}")
         if reference.endswith(".css") and asset_type != "text/css":
             raise RuntimeError(f"CSS asset has unexpected content type: {reference}: {asset_type}")
-    support_scripts = ["boot-recovery.js", "telegram-bootstrap.js"]
+    support_scripts = ["boot-recovery.js", "telegram-bootstrap.js", "telegram-web-app.js"]
     for script in support_scripts:
         _, asset_type = fetch(urljoin(url if url.endswith("/") else url + "/", script))
         if asset_type not in {"application/javascript", "text/javascript"}:

@@ -237,7 +237,7 @@ async def preflight(
     except UnicodeDecodeError as error:
         raise SmokeFailure("shell_encoding") from error
     assets = local_asset_urls(html, app_url)
-    required_names = {"boot-recovery.js", "telegram-bootstrap.js"}
+    required_names = {"boot-recovery.js", "telegram-bootstrap.js", "telegram-web-app.js"}
     present_names = {urlsplit(asset).path.rsplit("/", 1)[-1] for asset in assets}
     if not required_names.issubset(present_names):
         raise SmokeFailure("boot_scripts_missing")

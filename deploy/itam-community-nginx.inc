@@ -130,6 +130,23 @@ location = /community/app/telegram-bootstrap.js {
     proxy_next_upstream_tries 2;
 }
 
+location = /community/app/telegram-web-app.js {
+    error_log /dev/null crit;
+    rewrite ^/community(/.*)$ $1 break;
+    proxy_pass http://itam_community_shell;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_hide_header Cache-Control;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Cache-Control "no-cache" always;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
+}
+
 location = /community/app/assets/index.js {
     error_log /dev/null crit;
     rewrite ^/community(/.*)$ $1 break;
